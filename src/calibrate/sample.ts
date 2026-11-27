@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { extname, isAbsolute, relative, resolve, sep } from "node:path";
+import { constants } from "node:fs";
+import { access, chmod, copyFile, lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { basename, extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { DEFAULT_CONFIG } from "../config.js";
 import type {
   AnalyzeReport,
@@ -183,12 +184,10 @@ function selectSample(units: readonly UnitResult[], options: SampleOptions): Cal
   const remaining = count - selected.size;
   if (buckets.length && remaining > 0) {
     const upperTailUnits = options.maxLines === undefined && buckets.includes("upper-tail")
-      ? ordered.filter((unit) => unit.lines >= minLines && unit.lines <= UPPER_TAIL_MAX_LINES)
-      : baseUnits;
+      ? ordered.filter((unit) => unit.lines >= minLines && unit.lines <= UPPER_TAIL_MAX_LINES && !excludedIds?.has(unit.id))
+      : eligible;
     const stressLimit = Math.min(Math.max(1, remaining - 1), Math.max(buckets.length, Math.floor(remaining / 2)));
-    const pools = stressPools(buckets, eligible, upperTailUnits, random);
-    for (const pool of pools) pool.units = pool.units.filter((unit) => !excludedIds?.has(unit.id));
-    drawFromPools(pools, stressLimit, selected);
+    drawFromPools(stressPools(buckets, eligible, upperTailUnits, random), stressLimit, selected);
   }
   if (selected.size < count) {
     const metric = baselineScores ? "score" : "rawComplexity";
@@ -209,6 +208,54 @@ export function selectCalibrationSample(
 ): CalibrateSampleFile {
   const baselineScores = compareUnits && new Map(compareUnits.map(({ id, score }) => [id, score]));
   return selectSample(units, { ...options, baselineScores });
+}
+
+async function stageArtifact(staging: string, path: string, contents: string) {
+  const stagedPath = resolve(staging, basename(path));
+  const previous = await lstat(path).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return undefined;
+  });
+  if (previous && !previous.isFile()) throw new Error(`Calibration output is not a regular file: ${path}`);
+  const backupPath = previous ? `${stagedPath}.previous` : undefined;
+  if (backupPath) {
+    await access(path, constants.W_OK);
+    await copyFile(path, backupPath);
+  }
+  await writeFile(stagedPath, contents);
+  if (previous) await chmod(stagedPath, previous.mode & 0o777);
+  return { path, stagedPath, backupPath };
+}
+
+async function publishKit(outDir: string, artifacts: readonly { path: string; contents: string }[]): Promise<void> {
+  await mkdir(outDir, { recursive: true });
+  // Keep staging and backups on the same filesystem, with one writer per kit.
+  const staging = resolve(outDir, ".crapload-calibration-write");
+  await mkdir(staging, { mode: 0o700 });
+  let preserveBackups = false;
+  try {
+    const staged = [];
+    for (const { path, contents } of artifacts) staged.push(await stageArtifact(staging, path, contents));
+    const published = [];
+    try {
+      for (const artifact of staged) {
+        await rename(artifact.stagedPath, artifact.path);
+        published.push(artifact);
+      }
+    } catch (error) {
+      const restored = await Promise.allSettled(published.map(({ path, backupPath }) => (
+        backupPath ? rename(backupPath, path) : rm(path)
+      )));
+      const failures = restored.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
+      if (failures.length > 0) {
+        preserveBackups = true;
+        throw new AggregateError([error, ...failures], `Could not restore the calibration kit. Backups are in ${staging}.`);
+      }
+      throw error;
+    }
+  } finally {
+    if (!preserveBackups) await rm(staging, { recursive: true, force: true });
+  }
 }
 
 export async function writeCalibrationKit(
@@ -251,9 +298,7 @@ export async function writeCalibrationKit(
   const html = renderBlindRankingHtml(items, { roundId });
   const samplePath = resolve(outDir, "sample.json");
   const htmlPath = resolve(outDir, "blind-ranking.html");
-  await mkdir(outDir, { recursive: true });
-  await writeFile(samplePath, answerKey);
-  await writeFile(htmlPath, html);
+  await publishKit(outDir, [{ path: samplePath, contents: answerKey }, { path: htmlPath, contents: html }]);
   return { samplePath, htmlPath };
 }
 

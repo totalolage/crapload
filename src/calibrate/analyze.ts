@@ -34,6 +34,12 @@ function mean(values: readonly number[]): number {
   return values.reduce((sum, value) => sum + value, 0) / values.length;
 }
 
+function snapshotKey(root: string, unit: CalibrateSampleItem): string {
+  return JSON.stringify([root, unit], (_key, value: unknown) => isObject(value)
+    ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]))
+    : value);
+}
+
 export function averageRanks(values: readonly number[]): number[] {
   const order = values.map((value, index) => ({ value, index }));
   order.sort((a, b) => a.value - b.value);
@@ -215,12 +221,8 @@ export function analyzeCalibrationData(
     const { observations, agreement } = resolveRound(data);
     const rows = observations.map(({ unit, values }) => ({ unit, rating: mean(values) }));
     for (const { unit, values } of observations) {
-      const { id, line, endLine, lines, score, rawComplexity, cyclomatic, bucket, sources, statements } = unit;
       // Pool ratings only when both entries describe the same scoring snapshot.
-      const key = JSON.stringify([
-        data.sampleData.root, id, line, endLine, lines, score, rawComplexity, cyclomatic, bucket,
-        components.map((component) => sources[component]), statements.map(({ text }) => text),
-      ]);
+      const key = snapshotKey(data.sampleData.root, unit);
       const prior = combined.get(key);
       if (prior === undefined) {
         combined.set(key, { unit, values: [...values] });

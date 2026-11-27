@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -6,6 +6,11 @@ import { runCalibrateAnalyze } from "../../src/calibrate/analyze.js";
 import { resolveConfig } from "../../src/config.js";
 import { runCalibrateSample, selectCalibrationSample, writeCalibrationKit } from "../../src/calibrate/sample.js";
 import type { AnalyzeReport, UnitResult } from "../../src/types.js";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, rename: vi.fn(actual.rename) };
+});
 
 function unit(id: string, complexity: number, lines = 8, overrides: Partial<UnitResult> = {}): UnitResult {
   return {
@@ -128,6 +133,14 @@ describe("selectCalibrationSample", () => {
     expect(sample.items.map((item) => item.id)).not.toContain("too-long");
     expect(selectCalibrationSample(input, { ...options, maxLines: 120 }).items.map((item) => item.id)).not.toContain("long");
   });
+
+  it("computes the upper-tail cutoff from units eligible for the new round", () => {
+    const input = [unit("prior", 100, 150), unit("fresh", 80, 150)];
+    const sample = selectCalibrationSample(input, {
+      count: 1, compareUnits: input, buckets: ["upper-tail"], excludedIds: new Set(["prior"]),
+    });
+    expect(sample.items).toMatchObject([{ id: "fresh", bucket: "upper-tail" }]);
+  });
 });
 
 describe("calibration kit files", () => {
@@ -164,6 +177,36 @@ describe("calibration kit files", () => {
     await expect(writeCalibrationKit(sample, outDir, root)).rejects.toThrow(/stale-unit.*invalid source range/);
     await expect(readFile(join(outDir, "sample.json"))).rejects.toMatchObject({ code: "ENOENT" });
     await expect(readFile(join(outDir, "blind-ranking.html"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it.skipIf(!process.getuid || process.getuid() === 0)("keeps an existing kit when the quiz is read-only", async () => {
+    const root = await temporaryDirectory();
+    const units = [unit("fixture", 2, 4)];
+    await writeFile(join(root, "fixture.ts"), "function f() {\n  const value = true;\n  return value;\n}");
+    const { samplePath, htmlPath } = await writeCalibrationKit(selectCalibrationSample(units, { root }), root, root);
+    const before = await Promise.all([readFile(samplePath, "utf8"), readFile(htmlPath, "utf8")]);
+    await chmod(htmlPath, 0o444);
+    try {
+      await expect(writeCalibrationKit(selectCalibrationSample(units, { root, seed: 42 }), root, root))
+        .rejects.toMatchObject({ code: "EACCES" });
+      expect(await Promise.all([readFile(samplePath, "utf8"), readFile(htmlPath, "utf8")])).toEqual(before);
+    } finally {
+      await chmod(htmlPath, 0o644);
+    }
+  });
+
+  it("restores the previous answer key if publishing the quiz fails", async () => {
+    const root = await temporaryDirectory();
+    const units = [unit("fixture", 2, 4)];
+    await writeFile(join(root, "fixture.ts"), "function f() {\n  const value = true;\n  return value;\n}");
+    const { samplePath, htmlPath } = await writeCalibrationKit(selectCalibrationSample(units, { root }), root, root);
+    const before = await Promise.all([readFile(samplePath, "utf8"), readFile(htmlPath, "utf8")]);
+    const updated = selectCalibrationSample(units, { root, seed: 42 });
+    const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    vi.mocked(rename).mockImplementationOnce(actual.rename).mockRejectedValueOnce(new Error("Cannot publish quiz"));
+    await expect(writeCalibrationKit(updated, root, root)).rejects.toThrow("Cannot publish quiz");
+    expect(await Promise.all([readFile(samplePath, "utf8"), readFile(htmlPath, "utf8")])).toEqual(before);
+    await expect(writeCalibrationKit(updated, root, root)).resolves.toEqual({ samplePath, htmlPath });
   });
 
   it("highlights type annotations on extracted class properties", async () => {

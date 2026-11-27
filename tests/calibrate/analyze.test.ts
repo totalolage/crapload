@@ -149,6 +149,26 @@ describe("calibration analysis", () => {
     }
   });
 
+  it("keeps changed per-statement costs separate even when code and totals match", () => {
+    function breakdown(costs: number[]) {
+      return costs.map((cost, index) => ({
+        line: 11 + index, kind: "ExpressionStatement", text: "step" + index + "();",
+        counts: { and: 0, or: 0, nullish: 0, not: 0, neq: 0 },
+        penalty: 0, operations: cost, nested: 0, depth: 0, paths: 1, cost,
+        parts: { operations: cost, conditions: 0, nesting: 0, paths: 0 },
+      }));
+    }
+    const rounds = [
+      { sample: "one.json", sampleData: makeSample([{ ...a, statements: breakdown([3, 1]) }]), ratings: [rate("Alex", [[a.id, 1]])] },
+      { sample: "two.json", sampleData: makeSample([{ ...a, statements: breakdown([1, 3]) }]), ratings: [rate("Bea", [[a.id, 5]])] },
+    ];
+    for (const order of [rounds, [...rounds].reverse()]) {
+      const result = analyzeCalibrationData(order);
+      expect(result.disagreements.map(({ rating, unit }) => [rating, unit.statements.map(({ cost }) => cost)]))
+        .toEqual([[1, [3, 1]], [5, [1, 3]]]);
+    }
+  });
+
   it("rejects ratings from another round and duplicate aliases", () => {
     const sample = makeSample([a, b]);
     const data = { sample: "first.json", sampleData: sample };
