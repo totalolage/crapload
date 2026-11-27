@@ -139,6 +139,7 @@ describe("calibration analysis", () => {
     const data = { sample: "first.json", sampleData: sample };
     const otherRoundId = calibrationRoundId(makeSample([a, b], 11));
     const thisRoundId = calibrationRoundId(sample);
+    expect(thisRoundId).toBe("602f95722a1c73a6ec9c5ccc");
     expect(calibrationRoundId(makeSample([b, a]))).not.toBe(thisRoundId);
     expect(() => analyzeCalibrationData([{
       ...data, ratings: [rate("Alex", [[`item-${otherRoundId}-1`, 3]])],
@@ -194,6 +195,10 @@ describe("calibration file runner", () => {
       expect(text).toContain("Line 12 IfStatement | operations 1.00, nesting 2.00, paths 1.00, conditions 0.00");
       expect(text).toContain("if (enabled) run();");
       expect(text).toContain("Variable enabled, lines 11-12 | penalty 0.50");
+
+      await writeFile(comparison, JSON.stringify({ schemaVersion: 999, results: [{ id: b.id, score: 1 }] }));
+      await expect(runCalibrateAnalyze({ rounds: [{ sample, ratings: [ratings] }], compare: [comparison] }))
+        .rejects.toThrow(`Invalid calibration comparison report: ${comparison}`);
 
       await writeFile(ratings, JSON.stringify({ schemaVersion: 1, ratings: [{ id: a.id, rating: 6 }] }));
       await expect(runCalibrateAnalyze({ rounds: [{ sample, ratings: [ratings] }] }))

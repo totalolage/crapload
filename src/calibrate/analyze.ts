@@ -332,7 +332,7 @@ async function readRatings(path: string): Promise<CalibrateRatingsFile> {
 
 async function readComparison(path: string): Promise<Map<string, number>> {
   const value = await readJson(path);
-  if (!isObject(value) || !Array.isArray(value.results)) {
+  if (!isObject(value) || value.schemaVersion !== 1 || !Array.isArray(value.results)) {
     throw new Error(`Invalid calibration comparison report: ${path}`);
   }
   const scores = new Map<string, number>();
