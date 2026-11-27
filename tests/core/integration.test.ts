@@ -166,3 +166,50 @@ it("fails the threshold for indexed, rest, and iterated member reads", async () 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("keeps nested defaults, specific index signatures, and array element types in ordering", async () => {
+  const root = await mkdtemp(join(tmpdir(), "crapload-core-test-"));
+  const scores = {
+    fallback: 2, genericFirst: 2.0725, specificFirst: 2.0725,
+    nested: 2.0725, nestedIndex: 2.0725, matrices: 2.0725, eitherArray: 2.0725,
+  };
+  try {
+    await writeFile(join(root, "fixture.ts"), `class Box { get value() { return 1; } }
+    class Plain { value = 0; }
+    function fallback(input: {inner?: undefined}) {
+      const {inner: {value} = new Box()} = input; return value;
+    }
+    interface GenericFirst { [k: string]: unknown; [k: \`box-\${string}\`]: Box }
+    interface SpecificFirst { [k: \`box-\${string}\`]: Box; [k: string]: unknown }
+    function genericFirst(xs: GenericFirst) {
+      let value; ({'box-1': {value}} = xs); return value;
+    }
+    function specificFirst(xs: SpecificFirst) {
+      let value; ({'box-1': {value}} = xs); return value;
+    }
+    function nested(input: {items: Box[]}) {
+      let value; ({items: [{value}]} = input); return value;
+    }
+    function nestedIndex(input: {[key: string]: Box[]}) {
+      let value; ({items: [{value}]} = input); return value;
+    }
+    function matrices(xs: Box[][]) {
+      let value; for ([{value}] of xs) {} return value;
+    }
+    function eitherArray(xs: readonly Box[] | readonly Plain[]) {
+      let value; for ({value} of xs) {} return value;
+    }`);
+    const report = await analyzeProject({ root, thresholds: { maxComplexity: 1.5 } });
+    for (const [name, score] of Object.entries(scores)) {
+      expect(report.results.find((unit) => unit.name === name)).toMatchObject({
+        upward: [{ name: "Box.value", line: 1 }], score,
+      });
+    }
+    expect(report.summary.passed).toBe(false);
+    expect(report.violations).toEqual(Object.entries(scores).map(([name, score]) => ({
+      id: `fixture.ts::${name}`, reason: "exceeds-max-complexity", score, limit: 1.5,
+    })));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

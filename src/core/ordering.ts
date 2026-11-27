@@ -12,7 +12,7 @@ type DestructuringPattern = ts.BindingPattern | ts.ObjectLiteralExpression | ts.
 
 interface PatternReceiver {
   type: ts.Type;
-  arrayElement?: ts.Type;
+  annotation?: ts.TypeNode;
   restStart?: number;
 }
 
@@ -94,47 +94,74 @@ export function upwardCallees(
     return keys;
   }
 
-  function indexedValue(receiver: ts.Type, key: string): ts.Type | undefined {
+  function applicableIndexes(receiver: ts.Type, key: string): readonly ts.IndexInfo[] {
     const indexes = checker.getIndexInfosOfType(receiver);
-    if (!indexes.length) return;
-    const number = numericKey(key);
-    if (number !== undefined) {
-      const literal = checker.getNumberLiteralType(number);
-      const index = indexes.find(({ keyType }) => checker.isTypeAssignableTo(literal, keyType));
-      if (index) return index.type;
-    }
+    if (!indexes.length) return indexes;
     const literal = checker.getStringLiteralType(key);
-    return indexes.find(({ keyType }) => checker.isTypeAssignableTo(literal, keyType))?.type;
+    const numeric = numericKey(key) !== undefined;
+    const stringType = checker.getStringType();
+    const numberType = checker.getNumberType();
+    const specific = indexes.filter(({ keyType }) => keyType !== stringType &&
+      (checker.isTypeAssignableTo(literal, keyType) || (numeric && keyType === numberType)));
+    if (specific.length) return specific;
+    const fallback = indexes.find(({ keyType }) => keyType === stringType);
+    return fallback ? [fallback] : [];
   }
 
-  function annotatedArrayElement(type: ts.TypeNode | undefined): ts.Type | undefined {
-    if (!type) return;
-    if (ts.isParenthesizedTypeNode(type) ||
-        (ts.isTypeOperatorNode(type) && type.operator === ts.SyntaxKind.ReadonlyKeyword)) {
-      return annotatedArrayElement(type.type);
+  function elementAnnotations(annotation: ts.TypeNode | undefined, index?: number): ts.TypeNode[] {
+    const seen = new Set<ts.TypeNode>();
+    function collect(type: ts.TypeNode | undefined): ts.TypeNode[] {
+      if (!type || seen.has(type)) return [];
+      seen.add(type);
+      if (ts.isParenthesizedTypeNode(type) || ts.isOptionalTypeNode(type) ||
+          (ts.isTypeOperatorNode(type) && type.operator === ts.SyntaxKind.ReadonlyKeyword)) {
+        return collect(type.type);
+      }
+      if (ts.isUnionTypeNode(type)) return type.types.flatMap(collect);
+      if (ts.isArrayTypeNode(type)) return [type.elementType];
+      if (ts.isTupleTypeNode(type)) {
+        return type.elements.flatMap((part, position) => {
+          if (ts.isRestTypeNode(part) || (ts.isNamedTupleMember(part) && part.dotDotDotToken)) {
+            return index === undefined || index >= position ? collect(part.type) : [];
+          }
+          return index === undefined || index === position ? [ts.isNamedTupleMember(part) ? part.type : part] : [];
+        });
+      }
+      if (ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName)) {
+        const declarations = checker.getSymbolAtLocation(type.typeName)?.declarations;
+        if (!declarations?.length && (type.typeName.text === "Array" || type.typeName.text === "ReadonlyArray") &&
+            type.typeArguments?.length === 1) return [type.typeArguments[0]];
+        for (const declaration of declarations ?? []) {
+          if (ts.isTypeAliasDeclaration(declaration) && !declaration.typeParameters?.length) return collect(declaration.type);
+          if (ts.isTypeParameterDeclaration(declaration)) return collect(declaration.constraint);
+        }
+      }
+      return [];
     }
-    if (ts.isArrayTypeNode(type)) return checker.getTypeFromTypeNode(type.elementType);
-    if (ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName) &&
-        (type.typeName.text === "Array" || type.typeName.text === "ReadonlyArray") &&
-        !checker.getSymbolAtLocation(type.typeName)?.declarations?.length && type.typeArguments?.length === 1) {
-      return checker.getTypeFromTypeNode(type.typeArguments[0]);
+    return collect(annotation);
+  }
+
+  function declaredType(symbol: ts.Symbol | undefined): ts.TypeNode | undefined {
+    const declaration = symbol?.valueDeclaration;
+    if (declaration && (ts.isParameter(declaration) || ts.isVariableDeclaration(declaration) ||
+        ts.isPropertyDeclaration(declaration) || ts.isPropertySignature(declaration) ||
+        ts.isGetAccessorDeclaration(declaration))) {
+      return declaration.type;
     }
   }
 
-  function sourceArrayElement(expression: ts.Expression): ts.Type | undefined {
-    if (ts.isParenthesizedExpression(expression)) return sourceArrayElement(expression.expression);
+  function sourceAnnotation(expression: ts.Expression): ts.TypeNode | undefined {
+    if (ts.isParenthesizedExpression(expression)) return sourceAnnotation(expression.expression);
     if (ts.isAsExpression(expression) || ts.isTypeAssertionExpression(expression)) {
-      return annotatedArrayElement(expression.type);
+      return expression.type;
     }
     const node = unwrapExpression(expression);
     if (!ts.isIdentifier(node) && !ts.isPropertyAccessExpression(node)) return;
-    const symbol = checker.getSymbolAtLocation(ts.isIdentifier(node) ? node : node.name);
-    const declaration = symbol?.valueDeclaration;
-    if (declaration && (ts.isParameter(declaration) || ts.isVariableDeclaration(declaration) ||
-        ts.isPropertyDeclaration(declaration) || ts.isPropertySignature(declaration))) {
-      // noLib can erase the array's index type while preserving its declared element type.
-      return annotatedArrayElement(declaration.type);
-    }
+    return declaredType(checker.getSymbolAtLocation(ts.isIdentifier(node) ? node : node.name));
+  }
+
+  function receiverOf(expression: ts.Expression): PatternReceiver {
+    return { type: checker.getTypeAtLocation(expression), annotation: sourceAnnotation(expression) };
   }
 
   function forEachElement(type: ts.Type, visit: (element: ts.Type) => void): void {
@@ -165,6 +192,7 @@ export function upwardCallees(
   const result = new Map<AnalysisUnit, UpwardCallee[]>();
   for (const caller of units) {
     const found = new Set<AnalysisUnit>();
+    const scannedPatterns = new Map<DestructuringPattern, PatternReceiver[]>();
     function record(callee: AnalysisUnit | undefined): void {
       if (callee && callee.start < caller.start) found.add(callee);
     }
@@ -195,9 +223,19 @@ export function upwardCallees(
       recordMember(symbol, "read");
       const pattern = target && asPattern(target);
       if (!pattern) return;
-      const value = symbol ? checker.getTypeOfSymbol(symbol)
-        : indexedValue(type, key) ?? (numericKey(key) === undefined ? undefined : receiver.arrayElement);
-      if (value) readPattern(pattern, { type: value });
+      if (symbol) {
+        readPattern(pattern, { type: checker.getTypeOfSymbol(symbol), annotation: declaredType(symbol) });
+      } else {
+        for (const index of applicableIndexes(type, key)) {
+          readPattern(pattern, { type: index.type, annotation: index.declaration?.type });
+        }
+      }
+      const position = numericKey(key);
+      if (position !== undefined && Number.isSafeInteger(position) && position >= 0) {
+        for (const annotation of elementAnnotations(receiver.annotation, position)) {
+          readPattern(pattern, { type: checker.getTypeFromTypeNode(annotation), annotation });
+        }
+      }
     }
 
     function readNamedMember(
@@ -211,9 +249,16 @@ export function upwardCallees(
     }
 
     function readPattern(pattern: DestructuringPattern, receiver: PatternReceiver): void {
+      const scanned = scannedPatterns.get(pattern);
+      if (scanned?.some(({ type, annotation, restStart }) =>
+        type === receiver.type && annotation === receiver.annotation && restStart === receiver.restStart)) return;
+      if (scanned) scanned.push(receiver);
+      else scannedPatterns.set(pattern, [receiver]);
+
       if (ts.isObjectBindingPattern(pattern)) {
         for (const element of pattern.elements) {
           if (element.dotDotDotToken) continue;
+          readBindingDefault(element);
           const name = element.propertyName ?? (ts.isIdentifier(element.name) ? element.name : undefined);
           readNamedMember(receiver, name, element.name);
         }
@@ -228,6 +273,7 @@ export function upwardCallees(
           const binding = ts.isBindingElement(element);
           const spread = ts.isSpreadElement(element);
           const target = binding ? element.name : spread ? element.expression : element;
+          if (binding) readBindingDefault(element);
           if (spread || (binding && element.dotDotDotToken)) {
             const restPattern = asPattern(target);
             const restStart = (receiver.restStart ?? 0) + index;
@@ -237,6 +283,11 @@ export function upwardCallees(
           }
         }
       }
+    }
+
+    function readBindingDefault(element: ts.BindingElement): void {
+      const pattern = element.initializer && asPattern(element.name);
+      if (pattern && element.initializer) readPattern(pattern, receiverOf(element.initializer));
     }
 
     function visitMember(node: MemberAccess): void {
@@ -281,18 +332,13 @@ export function upwardCallees(
       if (members.size && ts.isVariableDeclaration(node)) {
         const pattern = asPattern(node.name);
         if (pattern) {
-          const arrayElement = annotatedArrayElement(node.type) ??
-            (node.initializer && sourceArrayElement(node.initializer));
-          readPattern(pattern, { type: checker.getTypeAtLocation(pattern), arrayElement });
+          const annotation = node.type ?? (node.initializer && sourceAnnotation(node.initializer));
+          readPattern(pattern, { type: checker.getTypeAtLocation(pattern), annotation });
         }
       }
       if (members.size && ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
         const pattern = asPattern(node.left);
-        if (pattern) {
-          readPattern(pattern, {
-            type: checker.getTypeAtLocation(node.right), arrayElement: sourceArrayElement(node.right),
-          });
-        }
+        if (pattern) readPattern(pattern, receiverOf(node.right));
       }
       // For-of can supply a class instance as an element. For-in only supplies string keys.
       if (members.size && ts.isForOfStatement(node)) {
@@ -300,9 +346,11 @@ export function upwardCallees(
           ? node.initializer.declarations[0]?.name : node.initializer;
         const pattern = target && asPattern(target);
         if (pattern) {
-          const element = sourceArrayElement(node.expression);
-          if (element) readPattern(pattern, { type: element });
-          else forEachElement(checker.getTypeAtLocation(node.expression), type => readPattern(pattern, { type }));
+          const receiver = receiverOf(node.expression);
+          forEachElement(receiver.type, type => readPattern(pattern, { type }));
+          for (const annotation of elementAnnotations(receiver.annotation)) {
+            readPattern(pattern, { type: checker.getTypeFromTypeNode(annotation), annotation });
+          }
         }
       }
       if (ts.isIdentifier(node) || ts.isPrivateIdentifier(node)) {
