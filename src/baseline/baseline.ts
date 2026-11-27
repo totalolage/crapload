@@ -150,7 +150,7 @@ export function applyBaselineToReport(
   options?: BaselineCheckOptions,
 ): AnalyzeReport {
   const check = compareBaseline(report.results, baseline, options);
-  const violations = [
+  const violations = report.mode === "static" ? check.violations : [
     ...report.violations.filter(({ reason }) => reason === "exceeds-max-complexity"),
     ...check.violations,
   ];

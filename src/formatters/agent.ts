@@ -35,7 +35,7 @@ function status(report: AnalyzeReport, options: FormatOptions): string {
 }
 
 export function formatAgent(report: AnalyzeReport, options: FormatOptions = {}): string {
-  const lines = report.summary.passed && options.quiet ? [] : [status(report, options)];
+  const lines: string[] = [];
   const threshold = activeThreshold(report);
   const violations = gateViolations(report);
   const units = applyTop(flaggedUnits(report, options.minScore), report, options);
@@ -63,5 +63,7 @@ export function formatAgent(report: AnalyzeReport, options: FormatOptions = {}):
       lines.push(`   - [${cause.points.toFixed(1)}] line ${cause.line}: ${cause.message} ${cause.fix}`);
     }
   }
+  if (lines.length) lines.push("");
+  if (lines.length || !report.summary.passed || !options.quiet) lines.push(status(report, options));
   return lines.join("\n");
 }

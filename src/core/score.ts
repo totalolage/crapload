@@ -1,6 +1,5 @@
-import type ts from "typescript";
 import type {
-  CauseItem, ConditionCounts, FileCoverage, FunctionSpan, ResolvedConfig, ScoreSources,
+  CauseItem, ConditionCounts, ResolvedConfig, ScoreSources,
   StatementMeasure, StatementParts, UnitResult,
 } from "../types.js";
 
@@ -142,32 +141,4 @@ export function scoreUnit(item: ScoreUnitInput, config: ResolvedConfig): UnitRes
     ...item, calibratedComplexity: complexity, ordering, score,
     sources, causes,
   };
-}
-
-/** Count each instrumented statement or line once, even when function ranges overlap. */
-export function computeUnitCoverageFromFile(
-  source: ts.SourceFile,
-  spans: readonly FunctionSpan[],
-  coverage: FileCoverage,
-): number {
-  let total = 0;
-  let covered = 0;
-  if (coverage.statements && (coverage.statements.length || !coverage.lines)) {
-    const starts = source.getLineStarts();
-    for (const { line, column, hits } of coverage.statements) {
-      if (line < 1 || line > starts.length || column < 0) continue;
-      const end = line < starts.length ? starts[line] - 1 : source.text.length;
-      const position = Math.min(starts[line - 1] + column, end);
-      if (!spans.some((span) => position >= span.start && position < span.end)) continue;
-      total++;
-      if (hits > 0) covered++;
-    }
-  } else {
-    for (const { line, hits } of coverage.lines ?? []) {
-      if (!spans.some(({ startLine, endLine }) => line >= startLine && line <= endLine)) continue;
-      total++;
-      if (hits > 0) covered++;
-    }
-  }
-  return total ? 100 * covered / total : 100;
 }

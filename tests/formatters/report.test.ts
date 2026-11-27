@@ -44,7 +44,10 @@ describe("text formatter", () => {
     expect(formatText(withBaseline, { top: 0 })).toContain(
       "Baseline scores can be tightened for 1 unit.\nThe baseline contains 1 stale entry.\nRun crapload baseline to update it.",
     );
-    expect(formatText(withBaseline, { quiet: true })).toBe("");
+    expect(formatText(withBaseline, { quiet: true })).toBe(
+      "Baseline scores can be tightened for 1 unit.\nThe baseline contains 1 stale entry.\nRun crapload baseline to update it.",
+    );
+    expect(formatText(passingReport, { quiet: true })).toBe("");
     expect(formatText(report, { quiet: true })).toContain("submitOrder");
   });
 
@@ -77,19 +80,21 @@ describe("agent formatter", () => {
 
   it("renders failed units with score sources and actionable causes", () => {
     expect(formatAgent(report, { causes: 2 })).toMatchInlineSnapshot(`
-      "STATUS: FAIL (1 unit exceeds maxScore 30)
-
-      1. src/checkout.ts:12 submitOrder
+      "1. src/checkout.ts:12 submitOrder
          score: 32.4 (limit: 30.0) | lines: 26 | coverage: 64% | nested_fns: 2
          breakdown: untested=17.6 paths=6.4 nesting=2.8 order=2.0 ops=1.2 cond=1.1 baseline=0.9 vars=0.4
          fixes:
          - [17.6] line 12: Coverage is 64%. Add tests for uncovered branches.
-         - [6.4] line 29: One operation; reached by 5 paths. Return from earlier branches."
+         - [6.4] line 29: One operation; reached by 5 paths. Return from earlier branches.
+
+      STATUS: FAIL (1 unit exceeds maxScore 30)"
     `);
   });
 
   it("reports explicitly flagged passing units and keeps violations below a display floor", () => {
-    expect(formatAgent(passingReport, { minScore: 1 })).toContain("1. src/index.ts:1 start");
+    const details = formatAgent(passingReport, { minScore: 1, quiet: true });
+    expect(details).toContain("1. src/index.ts:1 start");
+    expect(details.split("\n").at(-1)).toBe("STATUS: PASS (1 unit checked, max score 1.0 <= 30.0)");
     expect(formatAgent(passingReport, { minScore: 2 })).not.toContain("src/index.ts");
     expect(formatAgent(report, { minScore: 100 })).toContain("submitOrder");
     expect(formatAgent(report, { top: 0 })).toBe("STATUS: FAIL (1 unit exceeds maxScore 30)");

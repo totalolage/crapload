@@ -13,7 +13,6 @@ const scoringOptions = {
   "--max-score <n>": "Set the coverage score limit",
   "--max-complexity <n>": "Set the static complexity score limit",
   ...projectOptions,
-  "--quiet": "Suppress passing text output",
 };
 
 const help = {
@@ -28,11 +27,16 @@ const help = {
       "--min-score <n>": "Set the minimum score to display",
       "--baseline <file>": "Check for regressions against a baseline",
       "--strict-baseline": "Fail on stale entries or scores that can be tightened",
+      "--quiet": "Suppress passing text summaries or status-only agent reports",
     },
   },
   baseline: {
     usage: "crapload baseline [paths...] [options]",
-    options: { ...scoringOptions, "--out <file>": "Write the baseline here" },
+    options: {
+      ...scoringOptions,
+      "--out <file>": "Write the baseline here",
+      "--quiet": "Suppress the baseline write confirmation",
+    },
   },
   calibrate: {
     usage: "crapload calibrate <sample|analyze> [options]",

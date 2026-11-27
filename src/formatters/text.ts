@@ -2,7 +2,8 @@ import type { AnalyzeReport, FormatOptions } from "../types.js";
 import { SOURCE_LABELS, applyTop, flaggedUnits, rankedCauses, rankedSources, unitCount } from "./report-units.js";
 
 export function formatText(report: AnalyzeReport, options: FormatOptions = {}): string {
-  if (options.quiet && report.summary.passed) return "";
+  const notices = baselineNotices(report);
+  if (options.quiet && report.summary.passed) return notices.join("\n");
 
   const { summary, mode } = report;
   const label = mode === "static" ? "complexity score" : `coverage: ${report.coverageFiles.join(", ")}`;
@@ -41,18 +42,23 @@ export function formatText(report: AnalyzeReport, options: FormatOptions = {}): 
     }
   }
 
-  if (report.baseline?.tightenable.length || report.baseline?.stale.length) {
-    lines.push("");
-    if (report.baseline.tightenable.length) {
-      lines.push(`Baseline scores can be tightened for ${unitCount(report.baseline.tightenable.length)}.`);
-    }
-    if (report.baseline.stale.length) {
-      const stale = report.baseline.stale.length;
-      lines.push(`The baseline contains ${count(stale)} stale ${stale === 1 ? "entry" : "entries"}.`);
-    }
+  if (notices.length) lines.push("", ...notices);
+  return lines.join("\n");
+}
+
+function baselineNotices({ baseline }: AnalyzeReport): string[] {
+  const lines: string[] = [];
+  if (baseline?.tightenable.length) {
+    lines.push(`Baseline scores can be tightened for ${unitCount(baseline.tightenable.length)}.`);
+  }
+  if (baseline?.stale.length) {
+    const stale = baseline.stale.length;
+    lines.push(`The baseline contains ${stale.toLocaleString("en-US")} stale ${stale === 1 ? "entry" : "entries"}.`);
+  }
+  if (lines.length) {
     lines.push("Run crapload baseline to update it.");
   }
-  return lines.join("\n");
+  return lines;
 }
 
 function points(value: number): string {

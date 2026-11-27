@@ -1,9 +1,10 @@
 import { posix } from "node:path";
+import { computeUnitCoverage } from "../coverage/index.js";
 import type { AnalyzeOptions, AnalyzeReport, FileCoverage, ResolvedConfig, SkippedItem, UnitResult } from "../types.js";
 import { upwardCallees } from "./ordering.js";
 import { parseSource } from "./parser.js";
 import { analyzeProjectFiles } from "./project.js";
-import { computeUnitCoverageFromFile, scoreUnit } from "./score.js";
+import { scoreUnit } from "./score.js";
 import { measureUnit, UnsupportedStatementError } from "./statements.js";
 import { functionBodySpans, lineOf, topLevelUnits, unitCyclomatic } from "./units.js";
 
@@ -39,7 +40,7 @@ export function analyzeFile(
     const line = lineOf(source, unit.start);
     const endLine = lineOf(source, Math.max(unit.start, unit.declaration.getEnd() - 1));
     const coverage = fileCoverage
-      ? computeUnitCoverageFromFile(source, functionBodySpans(unit, source), fileCoverage)
+      ? computeUnitCoverage(fileCoverage, functionBodySpans(unit, source), source.getLineStarts())
       : null;
     results.push(scoreUnit({
       id: unit.id, name: unit.name, path, line, endLine, lines: endLine - line + 1,

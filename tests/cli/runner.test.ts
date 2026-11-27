@@ -128,7 +128,8 @@ describe("runCli", () => {
       baseline: { violations: [stale], stale: [stale.id], tightenable: [] },
     });
     expect(await run([
-      "--root", "/project", "--baseline", "saved.json", "--strict-baseline", "--max-score", "32", "--format", "json",
+      "--root", "/project", "--coverage", "coverage/lcov.info", "--baseline", "saved.json",
+      "--strict-baseline", "--max-score", "32", "--format", "json",
     ])).toBe(1);
     expect(deps.readBaseline).toHaveBeenCalledWith("/project/saved.json");
     expect(deps.applyBaselineToReport).toHaveBeenCalledWith(report, baseline, {

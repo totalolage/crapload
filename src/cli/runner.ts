@@ -73,9 +73,11 @@ async function runScoring(command: ScoringCommand, deps: CliDeps, io: CliIo): Pr
   const baseline = command.command === "analyze" && command.baseline !== undefined
     ? await deps.readBaseline(resolve(root, command.baseline))
     : undefined;
-  const thresholds = coverage !== undefined && baseline !== undefined && command.thresholds.maxScore === undefined
-    ? { ...command.thresholds, maxScore: baseline.maxScore }
-    : command.thresholds;
+  const thresholdKey = coverage === undefined ? "maxComplexity" : "maxScore";
+  const thresholds = baseline === undefined ? command.thresholds : {
+    ...command.thresholds,
+    [thresholdKey]: command.thresholds[thresholdKey] ?? baseline.maxScore,
+  };
   const report = await deps.analyzeProject({
     root,
     config,
@@ -97,7 +99,7 @@ async function runScoring(command: ScoringCommand, deps: CliDeps, io: CliIo): Pr
   const checked = baseline === undefined ? report : deps.applyBaselineToReport(report, baseline, {
     tolerance: config.baseline.tolerance,
     strict: command.strictBaseline,
-    maxScore: report.mode === "crap" ? command.thresholds.maxScore : command.thresholds.maxComplexity,
+    maxScore: command.thresholds[thresholdKey],
     checkedOnly: changed !== undefined || command.paths.length > 0,
   });
   print(io, formatReport(checked, command.format, command.options));
