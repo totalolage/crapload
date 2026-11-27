@@ -12,10 +12,10 @@ function expandBraces(pattern: string): string[] {
 }
 
 function segmentExpression(segment: string): string {
-  return segment.replace(/\*+|\?|\[([!^]?)([^\[\]]+)\]|[\\^$.+()[\]{}|]/g, (token, negation, range) => {
+  return segment.replace(/\*+|\?|\[([!^]?)(\][^\]]*|[^\]]+)\]|[\\^$.+()[\]{}|]/g, (token, negation, range) => {
     if (token.startsWith("*")) return "[^/]*";
     if (token === "?") return "[^/]";
-    if (range !== undefined) return `(?!/)[${negation ? "^" : ""}${range.replace(/[\\^]/g, "\\$&")}]`;
+    if (range !== undefined) return `(?!/)[${negation ? "^" : ""}${range.replace(/[\\^[\]]/g, "\\$&")}]`;
     return `\\${token}`;
   });
 }

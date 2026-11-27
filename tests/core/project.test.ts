@@ -87,6 +87,22 @@ describe("discoverFiles", () => {
       .toEqual(["src/a1.ts", "src/a2.tsx"]);
   });
 
+  it.each(["app/[[]slug]/**/*.tsx", "app/[[]slug[]]/**/*.tsx"])("matches literal brackets in %s", async (pattern) => {
+    const path = "app/[slug]/page.tsx";
+    const other = "app/slug/page.tsx";
+    await write(path);
+    await write(other);
+    const include = resolveConfig({ include: [pattern] });
+    const exclude = resolveConfig({ exclude: [pattern] });
+    const ranges = [{ startLine: 1, endLine: 1 }];
+    const changed = new Map([[path, ranges], [other, ranges]]);
+
+    expect(await discoverFiles(root, include)).toEqual([path]);
+    expect(await discoverFiles(root, include, undefined, changed)).toEqual([path]);
+    expect(await discoverFiles(root, exclude)).toEqual([other]);
+    expect(await discoverFiles(root, exclude, undefined, changed)).toEqual([other]);
+  });
+
   it("does not traverse symbolic links, even when a scoped path includes one", async () => {
     await write("src/a.ts");
     await symlink(root, join(root, "src", "cycle"), "junction");
