@@ -1,5 +1,5 @@
 import { chmod, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { dirname, join, win32 } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { DEFAULT_CONFIG } from "../config.js";
 import type { AnalyzeReport, BaselineCheckResult, BaselineEntry, BaselineFile, UnitResult } from "../types.js";
 
@@ -59,8 +59,9 @@ export async function readBaseline(filePath: string): Promise<BaselineFile> {
   if (!isRecord(entries)) throw invalid("entries must be an object");
 
   const parsedEntries = Object.entries(entries).map(([id, entry]): [string, BaselineEntry] => {
-    const separator = id.indexOf("::");
-    if (separator <= 0 || separator + 2 === id.length || win32.isAbsolute(id.slice(0, separator))) {
+    // A relative filename can begin with the same characters as the ID separator.
+    const separator = id.indexOf("::", 1);
+    if (separator === -1 || separator + 2 === id.length || isAbsolute(id.slice(0, separator))) {
       throw invalid(`invalid unit ID ${JSON.stringify(id)} (expected <relative-path>::<unit-name>)`);
     }
     if (!isRecord(entry) || !isNonnegativeNumber(entry.score)) {

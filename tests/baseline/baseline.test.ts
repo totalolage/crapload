@@ -124,7 +124,7 @@ describe("baseline files", () => {
     await expect(readBaseline(file)).rejects.toThrow(reason);
   });
 
-  it.each(["read", "::read", "src/a.ts::", "/src/a.ts::read", "C:/src/a.ts::read"])(
+  it.each(["read", "::read", "src/a.ts::", "/src/a.ts::read"])(
     "identifies malformed unit ID %j",
     async (id) => {
       await writeFile(file, JSON.stringify({
@@ -135,6 +135,20 @@ describe("baseline files", () => {
       }), "utf8");
 
       await expect(readBaseline(file)).rejects.toThrow(`invalid unit ID ${JSON.stringify(id)}`);
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each(["::math.ts", "C:/src/math.ts"])(
+    "round trips the POSIX relative path %s",
+    async (path) => {
+      const score = 40;
+      const name = "read";
+      const id = `${path}::${name}`;
+      const baseline = createBaseline(report([{ ...unit(id, score), path, name }]), 30);
+
+      await writeBaseline(file, baseline);
+
+      expect((await readBaseline(file)).entries).toEqual({ [id]: { score } });
     },
   );
 
