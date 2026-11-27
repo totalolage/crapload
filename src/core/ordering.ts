@@ -57,11 +57,18 @@ export function upwardCallees(
   findInvoked(source);
 
   function keysOf(expression: ts.Expression): string[] {
-    const type = checker.getTypeAtLocation(expression);
     const keys: string[] = [];
-    for (const candidate of type.isUnion() ? type.types : [type]) {
-      if (candidate.isStringLiteral() || candidate.isNumberLiteral()) keys.push(String(candidate.value));
+    function collect(type: ts.Type): void {
+      if (type.flags & ts.TypeFlags.TypeParameter) {
+        const constraint = checker.getBaseConstraintOfType(type);
+        if (constraint && constraint !== type) collect(constraint);
+      } else if (type.isUnion()) {
+        for (const member of type.types) collect(member);
+      } else if (type.isStringLiteral() || type.isNumberLiteral()) {
+        keys.push(String(type.value));
+      }
     }
+    collect(checker.getTypeAtLocation(expression));
     return keys;
   }
 
@@ -93,10 +100,38 @@ export function upwardCallees(
       }
     }
 
-    function readNamedMember(receiver: ts.Type, name: ts.PropertyName | undefined): void {
+    function readNamedMember(receiver: ts.Type, name: ts.PropertyName | undefined, target?: ts.Expression): void {
       if (!name) return;
       const keys = ts.isComputedPropertyName(name) ? keysOf(name.expression) : [name.text];
-      for (const key of keys) recordMember(checker.getPropertyOfType(receiver, key), "read");
+      for (const key of keys) {
+        const symbol = checker.getPropertyOfType(receiver, key);
+        recordMember(symbol, "read");
+        if (target && symbol) {
+          readAssignmentMembers(target, checker.getTypeOfSymbol(symbol));
+        }
+      }
+    }
+
+    function readAssignmentMembers(pattern: ts.Expression, type: ts.Type): void {
+      const receiver = checker.getNonNullableType(type);
+      const target = unwrapExpression(pattern);
+      if (ts.isObjectLiteralExpression(target)) {
+        for (const property of target.properties) {
+          if (ts.isPropertyAssignment(property)) readNamedMember(receiver, property.name, property.initializer);
+          if (ts.isShorthandPropertyAssignment(property)) readNamedMember(receiver, property.name);
+        }
+      } else if (ts.isArrayLiteralExpression(target)) {
+        for (const [index, element] of target.elements.entries()) {
+          // Array rest creates a new array. Its members do not come from the source type.
+          if (ts.isOmittedExpression(element) || ts.isSpreadElement(element)) continue;
+          const slot = checker.getPropertyOfType(receiver, String(index));
+          const memberType = slot ? checker.getTypeOfSymbol(slot)
+            : checker.getIndexTypeOfType(receiver, ts.IndexKind.Number);
+          if (memberType) readAssignmentMembers(element, memberType);
+        }
+      } else if (ts.isBinaryExpression(target) && target.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+        readAssignmentMembers(target.left, receiver);
+      }
     }
 
     function visitMember(node: MemberAccess): void {
@@ -146,12 +181,18 @@ export function upwardCallees(
           readNamedMember(receiver, name);
         }
       }
-      if (members.size && ts.isObjectLiteralExpression(node) && accessOf(node) === "write") {
-        const receiver = checker.getTypeOfAssignmentPattern(node);
-        for (const property of node.properties) {
-          if (ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property)) {
-            readNamedMember(receiver, property.name);
-          }
+      if (members.size && ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+        const target = unwrapExpression(node.left);
+        if (ts.isObjectLiteralExpression(target) || ts.isArrayLiteralExpression(target)) {
+          readAssignmentMembers(target, checker.getTypeAtLocation(node.right));
+        }
+      }
+      // For-of can supply a class instance as an element. For-in only supplies string keys.
+      if (members.size && ts.isForOfStatement(node) && !ts.isVariableDeclarationList(node.initializer)) {
+        const target = unwrapExpression(node.initializer);
+        if (ts.isObjectLiteralExpression(target) || ts.isArrayLiteralExpression(target)) {
+          const element = checker.getIndexTypeOfType(checker.getTypeAtLocation(node.expression), ts.IndexKind.Number);
+          if (element) readAssignmentMembers(target, element);
         }
       }
       if (ts.isIdentifier(node) || ts.isPrivateIdentifier(node)) {

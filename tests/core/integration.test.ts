@@ -88,7 +88,7 @@ it("keeps the path contribution finite when merges or expression outcomes exceed
   }
 });
 
-it("fails the threshold when destructuring reads earlier class members", async () => {
+it("fails the threshold for destructured and constrained reads of earlier members", async () => {
   const root = await mkdtemp(join(tmpdir(), "crapload-core-test-"));
   try {
     await writeFile(join(root, "fixture.ts"), `class Box {
@@ -98,14 +98,32 @@ it("fails the threshold when destructuring reads earlier class members", async (
     function caller(box: Box) {
       const { value, method: invoke } = box;
       return invoke() + value;
-    }`);
+    }
+    function constrained<K extends "value">(box: Box, key: K) { return box[key]; }`);
     const report = await analyzeProject({ root, thresholds: { maxComplexity: 1.5 } });
     expect(report.results.find(({ name }) => name === "caller")?.upward.map(({ name }) => name))
       .toEqual(["Box.value", "Box.method"]);
+    expect(report.results.find(({ name }) => name === "constrained")?.upward.map(({ name }) => name))
+      .toEqual(["Box.value"]);
     expect(report.summary.passed).toBe(false);
-    expect(report.violations).toEqual([{
-      id: "fixture.ts::caller", reason: "exceeds-max-complexity", score: 3.03625, limit: 1.5,
-    }]);
+    expect(report.violations).toEqual([
+      { id: "fixture.ts::caller", reason: "exceeds-max-complexity", score: 3.03625, limit: 1.5 },
+      { id: "fixture.ts::constrained", reason: "exceeds-max-complexity", score: 2, limit: 1.5 },
+    ]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("analyzes array rest and for-in destructuring assignments alongside class units", async () => {
+  const root = await mkdtemp(join(tmpdir(), "crapload-core-test-"));
+  try {
+    await writeFile(join(root, "fixture.ts"), `class Box { read() { return 1; } }
+    function arrayRest(xs) { let n; [...{length: n}] = xs; return n; }
+    function forIn(xs) { let n; for ({length: n} in xs) {} return n; }`);
+    const report = await analyzeProject({ root });
+    expect(report.results.map(({ name }) => name)).toEqual(["Box.read", "arrayRest", "forIn"]);
+    expect(report.skipped).toEqual([]);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

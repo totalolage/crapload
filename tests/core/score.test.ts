@@ -83,6 +83,12 @@ it("keeps offsetting finite source points additive near the numeric limit", () =
   expect(Object.values(unit.sources).reduce((sum, points) => sum + points, 0)).toBe(unit.score);
 });
 
+it("rejects a breakdown when cancellation removes the headline", () => {
+  const large = resolveConfig({ calibrationFactor: 1e20, weights: { flatOperation: 1 } });
+  expect(() => analyzeFile(path, "function f() { return 1; }", large))
+    .toThrow("Score breakdown loses precision for src/fixture.ts::f");
+});
+
 it("keeps a partial-coverage score that fits even when complexity squared does not", () => {
   const text = "function f() {\n" + "step();\n".repeat(9) + "return step();\n}";
   const large = resolveConfig({ calibrationFactor: 1e155 / 4.5 });

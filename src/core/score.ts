@@ -127,8 +127,14 @@ export function scoreUnit(item: ScoreUnitInput, config: ResolvedConfig): UnitRes
       fix: "Declare it closer to where it is used.",
     });
   }
-  if (!Object.values(sources).every(Number.isFinite) || causes.some(({ points }) => !Number.isFinite(points))) {
+  const sourceValues = Object.values(sources);
+  if (!sourceValues.every(Number.isFinite) || causes.some(({ points }) => !Number.isFinite(points))) {
     throw new RangeError(`Score breakdown exceeds the numeric range for ${item.id}`);
+  }
+  const sourceTotal = sourceValues.reduce((sum, points) => sum + points, 0);
+  // Allow floating-point rounding, but reject material precision loss from cancelling large terms.
+  if (!Number.isFinite(sourceTotal) || Math.abs(sourceTotal - score) > score * 1e-9) {
+    throw new RangeError(`Score breakdown loses precision for ${item.id}`);
   }
   causes.sort((left, right) => right.points - left.points);
 
