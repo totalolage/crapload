@@ -1,5 +1,6 @@
 import ts from "typescript";
 import type { ConditionCounts, ResolvedConfig } from "../types.js";
+import { addPaths, multiplyPaths, type PathCount } from "./path-count.js";
 
 export type ScoredFunction = ts.FunctionLikeDeclaration & { body: ts.ConciseBody };
 type Logical = "and" | "or" | "nullish";
@@ -65,12 +66,26 @@ export function isAssignmentExpression(expression: ts.Expression): boolean {
   return ts.isBinaryExpression(inner) && isAssignmentOperator(inner.operatorToken.kind);
 }
 
-function isAssignmentOperator(kind: ts.SyntaxKind): boolean {
+export function isAssignmentOperator(kind: ts.SyntaxKind): boolean {
   return kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment;
 }
 
 export function emptyConditionCounts(): ConditionCounts {
   return { and: 0, or: 0, nullish: 0, not: 0, neq: 0 };
+}
+
+export function jsxComponentName(
+  node: ts.JsxOpeningElement | ts.JsxSelfClosingElement,
+): ts.Identifier | ts.JsxTagNamePropertyAccess | undefined {
+  const { tagName } = node;
+  if (ts.isPropertyAccessExpression(tagName)) return tagName;
+  if (ts.isIdentifier(tagName) && !/^[a-z]|-/.test(tagName.text)) return tagName;
+}
+
+export function referenceSymbol(node: ts.Identifier | ts.PrivateIdentifier, checker: ts.TypeChecker): ts.Symbol | undefined {
+  return ts.isShorthandPropertyAssignment(node.parent) && node.parent.name === node
+    ? checker.getShorthandAssignmentValueSymbol(node.parent)
+    : checker.getSymbolAtLocation(node);
 }
 
 export interface Callback {
@@ -109,7 +124,7 @@ export function measureExpression(
     branchDepth: number,
     parentLogical?: Logical,
     transparent?: ScoredFunction,
-  ): number {
+  ): PathCount {
     if (isScoredFunction(node)) {
       callbacks.push({ fn: node, branchDepth, transparent: node === transparent });
       return 1;
@@ -125,7 +140,7 @@ export function measureExpression(
       const condition = visit(node.condition, callDepth, branchDepth);
       const whenTrue = visit(node.whenTrue, callDepth, branchDepth + 1);
       const whenFalse = visit(node.whenFalse, callDepth, branchDepth + 1);
-      return condition * (whenTrue + whenFalse);
+      return multiplyPaths(condition, addPaths(whenTrue, whenFalse));
     }
 
     let nextLogical = ts.isParenthesizedExpression(node) ? parentLogical : undefined;
@@ -161,9 +176,7 @@ export function measureExpression(
       countOperations(1, branchDepth);
     }
     if (ts.isIdentifier(node)) {
-      const symbol = ts.isShorthandPropertyAssignment(node.parent) && node.parent.name === node
-        ? checker.getShorthandAssignmentValueSymbol(node.parent)
-        : checker.getSymbolAtLocation(node);
+      const symbol = referenceSymbol(node, checker);
       if (symbol) recordReference(symbol);
     }
 
@@ -181,13 +194,15 @@ export function measureExpression(
       for (const argument of node.arguments ?? []) {
         const inner = wrapper ? unwrapExpression(argument) : argument;
         const callback = wrapper && isInlineFunction(inner) ? inner : undefined;
-        outcomes *= visit(argument, argumentDepth, branchDepth, undefined, callback);
+        outcomes = multiplyPaths(outcomes, visit(argument, argumentDepth, branchDepth, undefined, callback));
       }
       return outcomes;
     }
 
     // JSX names and text carry no expression cost. Attributes and children can contain JavaScript.
     if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+      const component = jsxComponentName(node);
+      if (component) visit(component, callDepth, branchDepth);
       return visit(node.attributes, callDepth, branchDepth);
     }
     if (ts.isJsxClosingElement(node)) return 1;
@@ -197,9 +212,9 @@ export function measureExpression(
 
     // Literals reset argument depth so config trees stay flat.
     const nextCallDepth = ts.isObjectLiteralExpression(node) || ts.isArrayLiteralExpression(node) ? 0 : callDepth;
-    let outcomes = 1;
+    let outcomes: PathCount = 1;
     ts.forEachChild(node, child => {
-      outcomes *= visit(child, nextCallDepth, branchDepth, nextLogical, transparent);
+      outcomes = multiplyPaths(outcomes, visit(child, nextCallDepth, branchDepth, nextLogical, transparent));
     });
     return outcomes;
   }

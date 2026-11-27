@@ -63,3 +63,9 @@ it("uses singular and plural condition wording without zero operations or multip
   expect(results[1].causes[0].message).toMatch(/^Condition combines /);
   expect(results[1].causes[0].message).not.toMatch(/0 operations|\(x\d+\)/);
 });
+
+it("rejects a score outside the numeric range before it can enter a report", () => {
+  const extreme = resolveConfig({ calibrationFactor: Number.MAX_VALUE });
+  const text = "function f() { work(); work(); work(); return work(); }";
+  expect(() => analyzeFile(path, text, extreme)).toThrow("Score exceeds the numeric range for src/fixture.ts::f");
+});

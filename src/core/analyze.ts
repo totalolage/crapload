@@ -4,7 +4,7 @@ import { upwardCallees } from "./ordering.js";
 import { parseSource } from "./parser.js";
 import { analyzeProjectFiles } from "./project.js";
 import { computeUnitCoverageFromFile, scoreUnit } from "./score.js";
-import { measureUnit } from "./statements.js";
+import { measureUnit, UnsupportedStatementError } from "./statements.js";
 import { functionBodySpans, lineOf, topLevelUnits, unitCyclomatic } from "./units.js";
 
 export interface FileAnalysis {
@@ -24,8 +24,16 @@ export function analyzeFile(
   const units = topLevelUnits(path, source, checker, config);
   const order = upwardCallees(units, source, checker);
   const skipped: SkippedItem[] = [];
-  const results = units.map((unit) => {
-    const measured = measureUnit(unit.body, source, checker, config);
+  const results: UnitResult[] = [];
+  for (const unit of units) {
+    let measured: ReturnType<typeof measureUnit>;
+    try {
+      measured = measureUnit(unit.body, source, checker, config);
+    } catch (error) {
+      if (!(error instanceof UnsupportedStatementError)) throw error;
+      skipped.push({ path, line: error.line, reason: error.message });
+      continue;
+    }
     for (const item of measured.skipped) skipped.push({ path, ...item });
 
     const line = lineOf(source, unit.start);
@@ -33,12 +41,12 @@ export function analyzeFile(
     const coverage = fileCoverage
       ? computeUnitCoverageFromFile(source, functionBodySpans(unit, source), fileCoverage)
       : null;
-    return scoreUnit({
+    results.push(scoreUnit({
       id: unit.id, name: unit.name, path, line, endLine, lines: endLine - line + 1,
       ...unitCyclomatic(unit), coverage, rawComplexity: measured.complexity, upward: order.get(unit) ?? [],
       statements: measured.statements, variables: measured.variables,
-    }, config);
-  });
+    }, config));
+  }
   return { results, skipped };
 }
 

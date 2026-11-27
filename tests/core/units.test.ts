@@ -132,6 +132,51 @@ it("weights upward references to class members", () => {
   });
 });
 
+it("resolves generic member references through their source declarations", () => {
+  const report = results(`
+    class Box<T> { get(value: T) { return value; } }
+    function use(box: Box<number>) { return box.get(4); }
+  `);
+  expect(report.find(({ name }) => name === "use")?.upward).toEqual([{ name: "Box.get", line: 2 }]);
+});
+
+it("charges accessors by access direction and exempts top-level computed names", () => {
+  const report = results(`function key() { return "computed"; }
+class Entry {
+  get value() { return 1; }
+  set value(next: number) {}
+  read() { return this.value; }
+  write() { this.value = 2; }
+  update() { this.value += 2; }
+  assign(source) { ({ item: this["value"] } = source); }
+  [key()]() {}
+}`);
+  const upwardLines = Object.fromEntries(report.map((unit) => [unit.id.slice(path.length + 2), unit.upward.map(({ line }) => line)]));
+  expect(upwardLines).toEqual({
+    key: [], "Entry.value": [], "Entry.value#2": [],
+    "Entry.read": [3], "Entry.write": [4], "Entry.update": [3, 4], "Entry.assign": [4], 'Entry.[key()]': [],
+  });
+});
+
+it.each([["Widget", "Widget"], ["UI", "UI.Widget"]])(
+  "tracks %s in JSX tags without charging markup operations",
+  (binding, component) => {
+    const { results: units } = analyzeFile("view.tsx", `
+      function view() {
+        const ${binding} = components();
+        work();
+        work();
+        return <main><${component}/></main>;
+      }
+    `, config);
+    expect(units[0].variables).toEqual([{
+      name: binding, declarationLine: 3, lastUseLine: 6, distance: 2, penalty: Math.log2(3),
+    }]);
+    expect(units[0].statements.at(-1)?.operations).toBe(1);
+    expect(units[0].rawComplexity).toBe(2 + Math.log2(3));
+  },
+);
+
 it("estimates calibration from pooled complexity measurements", () => {
   const factor = estimateCalibrationFactor([
     { cyclomatic: 1, rawComplexity: 1 }, { cyclomatic: 4, rawComplexity: 7 },

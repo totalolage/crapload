@@ -48,7 +48,10 @@ function statementCause(statement: StatementMeasure, factor: number): CauseItem 
   }
   if (statement.depth) facts.push(`nested ${statement.depth} deep`);
   if (statement.nested) facts.push(`ternary branches add ${statement.nested}`);
-  if (statement.paths > 1) facts.push(`reached by ${statement.paths} paths`);
+  if (statement.paths > 1) {
+    const lowerBound = statement.paths === Number.MAX_VALUE ? "at least " : "";
+    facts.push(`reached by ${lowerBound}${statement.paths} paths`);
+  }
 
   const largest = STATEMENT_PARTS.reduce((best, key) =>
     statement.parts[key] >= statement.parts[best] ? key : best);
@@ -64,7 +67,10 @@ export function scoreUnit(item: ScoreUnitInput, config: ResolvedConfig): UnitRes
   const factor = config.calibrationFactor;
   const complexity = calibratedComplexity(item.rawComplexity, factor);
   const ordering = config.weights.ordering * item.upward.length;
-  const untested = item.coverage === null ? undefined : complexity ** 2 * (1 - item.coverage / 100) ** 3;
+  const untested = item.coverage === null ? undefined
+    : item.coverage === 100 ? 0 : complexity ** 2 * (1 - item.coverage / 100) ** 3;
+  const score = (untested ?? 0) + complexity + ordering;
+  if (!Number.isFinite(score)) throw new RangeError(`Score exceeds the numeric range for ${item.id}`);
   const raw: StatementParts = { operations: 0, conditions: 0, nesting: 0, paths: 0 };
   for (const { parts } of item.statements) {
     for (const key of STATEMENT_PARTS) raw[key] += parts[key];
@@ -111,7 +117,7 @@ export function scoreUnit(item: ScoreUnitInput, config: ResolvedConfig): UnitRes
   causes.sort((left, right) => right.points - left.points);
 
   return {
-    ...item, calibratedComplexity: complexity, ordering, score: (untested ?? 0) + complexity + ordering,
+    ...item, calibratedComplexity: complexity, ordering, score,
     sources, causes,
   };
 }

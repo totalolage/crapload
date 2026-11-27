@@ -11,13 +11,20 @@ import {
   measureExpression,
   unwrapExpression,
 } from "./expressions.js";
+import { addPaths, log2Paths, multiplyPaths, reportedPaths, type PathCount } from "./path-count.js";
 
 export type { ScoredFunction } from "./expressions.js";
 export { classMemberFunction } from "./expressions.js";
 
 type UnitInput = { fn: ScoredFunction } | { initializer: ts.Expression; primary?: ScoredFunction };
 type Loop = ts.ForStatement | ts.ForOfStatement | ts.ForInStatement | ts.WhileStatement | ts.DoStatement;
-type JumpTarget = { kind: "function" | "loop" } | { kind: "switch"; broken: number };
+type JumpTarget = { kind: "function" | "loop" } | { kind: "switch"; broken: PathCount };
+
+export class UnsupportedStatementError extends Error {
+  constructor(kind: string, readonly line: number) {
+    super(`unsupported ${kind}`);
+  }
+}
 
 interface Binding {
   name: string;
@@ -67,16 +74,16 @@ export function measureUnit(input: UnitInput, source: ts.SourceFile, checker: ts
     node: ts.Node,
     expressions: readonly ts.Expression[],
     depth: number,
-    paths: number,
+    paths: PathCount,
     controlCost = 0,
     primary?: ScoredFunction,
-  ): number {
+  ): PathCount {
     const counts = emptyConditionCounts();
     const callbacks: Callback[] = [];
     const statementIndex = statements.length;
     let operations = controlCost;
     let nested = 0;
-    let outcomes = 1;
+    let outcomes: PathCount = 1;
     let penalty = 0;
     for (const expression of expressions) {
       const part = measureExpression(expression, checker, config, symbol => lastReferences.set(symbol, statementIndex));
@@ -84,7 +91,7 @@ export function measureUnit(input: UnitInput, source: ts.SourceFile, checker: ts
       operations += part.operations;
       penalty += part.penalty;
       nested += part.nested;
-      outcomes *= part.outcomes;
+      outcomes = multiplyPaths(outcomes, part.outcomes);
       callbacks.push(...part.callbacks);
     }
 
@@ -94,7 +101,7 @@ export function measureUnit(input: UnitInput, source: ts.SourceFile, checker: ts
       operations: config.weights.flatOperation * operations,
       conditions: penalty,
       nesting: base * depth + nested,
-      paths: positioned * Math.log2(paths),
+      paths: positioned * log2Paths(paths),
     };
     const cost = parts.operations + parts.conditions + parts.nesting + parts.paths;
     complexity += cost;
@@ -102,7 +109,7 @@ export function measureUnit(input: UnitInput, source: ts.SourceFile, checker: ts
       line: lineOf(node),
       kind: ts.SyntaxKind[node.kind],
       text: node.getText(source).replace(/\s+/g, " ").slice(0, 80),
-      counts, penalty, operations, nested, depth, paths, cost, parts,
+      counts, penalty, operations, nested, depth, paths: reportedPaths(paths), cost, parts,
     });
     for (const callback of callbacks) {
       const callbackDepth = depth + callback.branchDepth;
@@ -112,7 +119,7 @@ export function measureUnit(input: UnitInput, source: ts.SourceFile, checker: ts
     return outcomes;
   }
 
-  function functionBody(fn: ScoredFunction, depth: number, paths: number) {
+  function functionBody(fn: ScoredFunction, depth: number, paths: PathCount) {
     // Consecutive curried functions share the containing body's depth.
     while (!ts.isBlock(fn.body)) {
       const inner = unwrapExpression(fn.body);
@@ -139,7 +146,7 @@ export function measureUnit(input: UnitInput, source: ts.SourceFile, checker: ts
     }
   }
 
-  function sequence(nodes: readonly ts.Statement[], depth: number, paths: number): number {
+  function sequence(nodes: readonly ts.Statement[], depth: number, paths: PathCount): PathCount {
     for (const node of nodes) {
       if (paths === 0) break;
       paths = statement(node, depth, paths);
@@ -147,7 +154,7 @@ export function measureUnit(input: UnitInput, source: ts.SourceFile, checker: ts
     return paths;
   }
 
-  function loop(node: Loop, depth: number, paths: number): number {
+  function loop(node: Loop, depth: number, paths: PathCount): PathCount {
     const expressions: ts.Expression[] = [];
     if (ts.isForStatement(node) || ts.isForOfStatement(node) || ts.isForInStatement(node)) {
       const { initializer } = node;
@@ -169,44 +176,46 @@ export function measureUnit(input: UnitInput, source: ts.SourceFile, checker: ts
     return paths;
   }
 
-  function switchStatement(node: ts.SwitchStatement, depth: number, paths: number): number {
+  function switchStatement(node: ts.SwitchStatement, depth: number, paths: PathCount): PathCount {
     const clauses = node.caseBlock.clauses;
     const labels = clauses.filter(ts.isCaseClause).map(clause => clause.expression);
-    const entered = paths * add(node, [node.expression, ...labels], depth, paths, 1 + labels.length);
-    const target = { kind: "switch" as const, broken: 0 };
+    const entered = multiplyPaths(paths, add(node, [node.expression, ...labels], depth, paths, 1 + labels.length));
+    const target: JumpTarget = { kind: "switch", broken: 0 };
     jumps.push(target);
-    let fallthrough = 0;
+    let fallthrough: PathCount = 0;
     for (const clause of clauses) {
       // Consecutive labels share the next non-empty body.
-      if (clause.statements.length > 0) fallthrough = sequence(clause.statements, depth + 1, entered + fallthrough);
+      if (clause.statements.length > 0) {
+        fallthrough = sequence(clause.statements, depth + 1, addPaths(entered, fallthrough));
+      }
     }
     jumps.pop();
     const canSkip = !clauses.some(ts.isDefaultClause) || clauses.at(-1)?.statements.length === 0;
-    return fallthrough + target.broken + (canSkip ? entered : 0);
+    return addPaths(addPaths(fallthrough, target.broken), canSkip ? entered : 0);
   }
 
-  function tryStatement(node: ts.TryStatement, depth: number, paths: number): number {
+  function tryStatement(node: ts.TryStatement, depth: number, paths: PathCount): PathCount {
     const tried = sequence(node.tryBlock.statements, depth, paths);
-    let caught = 0;
+    let caught: PathCount = 0;
     if (node.catchClause) {
       const { catchClause } = node;
       add(catchClause, [], depth, paths, 1);
       if (catchClause.variableDeclaration) registerBinding(catchClause.variableDeclaration.name);
       caught = sequence(catchClause.block.statements, depth + 1, paths);
     }
-    const left = tried + caught;
+    const left = addPaths(tried, caught);
     if (!node.finallyBlock) return left;
     const after = sequence(node.finallyBlock.statements, depth, left || paths);
     return left ? after : 0;
   }
 
-  function statement(node: ts.Statement, depth: number, paths: number): number {
+  function statement(node: ts.Statement, depth: number, paths: PathCount): PathCount {
     if (ts.isBlock(node)) return sequence(node.statements, depth, paths);
     if (ts.isIfStatement(node)) {
-      const entered = paths * add(node, [node.expression], depth, paths, 1);
+      const entered = multiplyPaths(paths, add(node, [node.expression], depth, paths, 1));
       const yes = statement(node.thenStatement, depth + 1, entered);
       const no = node.elseStatement ? statement(node.elseStatement, depth + 1, entered) : entered;
-      return yes + no;
+      return addPaths(yes, no);
     }
     if (ts.isReturnStatement(node) || ts.isThrowStatement(node)) {
       add(node, node.expression ? [node.expression] : [], depth, paths, 1);
@@ -215,11 +224,11 @@ export function measureUnit(input: UnitInput, source: ts.SourceFile, checker: ts
     if (ts.isVariableStatement(node)) {
       const outcomes = add(node, declarationExpressions(node.declarationList), depth, paths);
       for (const { name } of node.declarationList.declarations) registerBinding(name);
-      return paths * outcomes;
+      return multiplyPaths(paths, outcomes);
     }
     if (ts.isExpressionStatement(node)) {
       const outcomes = add(node, [node.expression], depth, paths);
-      return isAssignmentExpression(node.expression) ? paths * outcomes : paths;
+      return isAssignmentExpression(node.expression) ? multiplyPaths(paths, outcomes) : paths;
     }
     if (ts.isFunctionDeclaration(node)) {
       if (!isScoredFunction(node)) return paths;
@@ -241,7 +250,7 @@ export function measureUnit(input: UnitInput, source: ts.SourceFile, checker: ts
     if (ts.isBreakStatement(node) || ts.isContinueStatement(node)) {
       const target = jumps.at(-1);
       if (ts.isBreakStatement(node) && !node.label && target?.kind === "switch") {
-        target.broken += paths;
+        target.broken = addPaths(target.broken, paths);
       } else {
         add(node, [], depth, paths, 1);
       }
@@ -258,7 +267,8 @@ export function measureUnit(input: UnitInput, source: ts.SourceFile, checker: ts
       skipped.push({ reason: `unsupported ${ts.SyntaxKind[node.kind]}`, line: lineOf(node) });
       return paths;
     }
-    throw new Error(`unsupported ${ts.SyntaxKind[node.kind]}`);
+    const kind = ts.isDebuggerStatement(node) ? "DebuggerStatement" : ts.SyntaxKind[node.kind];
+    throw new UnsupportedStatementError(kind, lineOf(node));
   }
 
   if ("fn" in input) functionBody(input.fn, 0, 1);

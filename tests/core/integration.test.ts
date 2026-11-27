@@ -36,3 +36,54 @@ it("uses full declaration spans and coverage mode through the project entry poin
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("reports an unsupported sibling statement without losing the changed unit", async () => {
+  const root = await mkdtemp(join(tmpdir(), "crapload-core-test-"));
+  try {
+    await writeFile(join(root, "fixture.ts"), [
+      "function unchanged() { debugger; }",
+      "export function changed() { return 1; }",
+    ].join("\n"));
+    const changed = new Map([["fixture.ts", [{ startLine: 2, endLine: 2 }]]]);
+    const report = await analyzeProject({ root, changed });
+    expect(report.results.map(({ id }) => id)).toEqual(["fixture.ts::changed"]);
+    expect(report.skipped).toEqual([{ path: "fixture.ts", line: 1, reason: "unsupported DebuggerStatement" }]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("keeps the path contribution finite when merges or expression outcomes exceed the number range", async () => {
+  const root = await mkdtemp(join(tmpdir(), "crapload-core-test-"));
+  const branches = 1_030;
+  try {
+    const merges = "if (flag) {}\n".repeat(branches);
+    const operands = Array.from({ length: branches }, () => "flag ? 1 : 0").join(", ");
+    await writeFile(join(root, "fixture.ts"), `
+      export function merges(flag) {
+        ${merges}
+        flag;
+        return 1;
+      }
+      export function products(flag) {
+        const values = [${operands}];
+        values;
+        return 1;
+      }
+    `);
+    const report = await analyzeProject({ root, thresholds: { maxComplexity: 15 } });
+    expect(report.summary.passed).toBe(false);
+    expect(report.violations).toHaveLength(2);
+    for (const unit of report.results) {
+      expect(unit.score).toBeGreaterThan(15);
+      expect(Number.isFinite(unit.score)).toBe(true);
+      expect(unit.statements.at(-2)?.cost).toBe(0);
+      expect(unit.statements.at(-1)?.parts.paths).toBe(branches);
+      expect(unit.statements.at(-1)?.paths).toBe(Number.MAX_VALUE);
+      expect(unit.causes.some(({ message }) => message.includes("reached by at least"))).toBe(true);
+      expect(Object.values(unit.sources).reduce((sum, value) => sum + value, 0)).toBeCloseTo(unit.score, 8);
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

@@ -121,7 +121,6 @@ export function topLevelUnits(
           kind: "class-member",
           name: `${node.name?.text ?? "default"}.${member.name?.getText(source) ?? "constructor"}`,
           nameNode: member.name ?? member,
-          symbol: member.name && checker.getSymbolAtLocation(member.name),
           declaration: member, body: { fn }, functions: [fn],
         });
       }
