@@ -61,6 +61,13 @@ describe("coverage inputs", () => {
     expect(normalizeCoveragePath("/workspace/project/src/config.ts", root)).toBe("src/config.ts");
   });
 
+  it("keeps external paths distinct from source files with the same suffix", () => {
+    const source = "packages/api/src/api.ts";
+    expect(normalizeCoveragePath(`../sibling/${source}`, root)).toBe(`../sibling/${source}`);
+    expect(normalizeCoveragePath(`/workspace/node_modules/example/${source}`, root)).not.toBe(source);
+    expect(normalizeCoveragePath("/ci/other/missing.ts", "C:\\repo")).toBe("/ci/other/missing.ts");
+  });
+
   it("identifies format by contents before using an extension hint", () => {
     expect(detectCoverageFormat("\uFEFF  {}", "wrong.info")).toBe("istanbul");
     expect(detectCoverageFormat("TN:test\r\nSF:src/file.ts\r\n", "wrong.json")).toBe("lcov");
@@ -112,6 +119,8 @@ describe("coverage inputs", () => {
     });
     expect(data.get("src/other.ts")).toEqual({ lines: [{ line: 4, hits: 0 }] });
     expect(() => parseLcov("SF:src/file.ts\nDA:0,1", root)).toThrow("invalid line record");
+    expect(() => parseLcov("invalid report", root)).toThrow("expected an SF record");
+    expect(parseLcov(" \r\n", root)).toEqual(new Map());
   });
 
   it("merges reports by repository path and sums hits for matching positions", async () => {
@@ -141,6 +150,24 @@ describe("coverage inputs", () => {
       }],
       ["packages/ui/src/ui.ts", { statements: [{ line: 4, column: 0, hits: 0 }] }],
     ]));
+  });
+
+  it("merges aliases and reports without collapsing co-located Istanbul statements", async () => {
+    const path = "packages/api/src/api.ts";
+    const first = JSON.stringify({
+      [path]: istanbulFile([1, 2, 1], [1, 2, 0]),
+      [join(root, path)]: istanbulFile([1, 2, 3], [1, 2, 0]),
+    });
+    await writeFile(join(root, "first.json"), first);
+    await writeFile(join(root, "second.json"), JSON.stringify({
+      [path]: istanbulFile([1, 2, 2], [1, 2, 0]),
+    }));
+
+    expect(parseIstanbul(first, root).get(path)?.statements?.map(statement => statement.hits)).toEqual([4, 0]);
+    const result = await loadCoverage(["first.json", "second.json"], root);
+    const coverage = result.data.get(path);
+    expect(coverage?.statements?.map(statement => statement.hits)).toEqual([6, 0]);
+    expect(computeUnitCoverage(coverage, [{ start: 1, end: 9, startLine: 1, endLine: 1 }], [0])).toBe(50);
   });
 
   it("returns the preferred default report and diagnoses explicit file errors", async () => {
@@ -194,5 +221,17 @@ describe("computeUnitCoverage", () => {
     expect(computeUnitCoverage({ statements: [] }, spans)).toBe(100);
     expect(computeUnitCoverage({ statements: [{ line: 1, column: 8, hits: 0 }] }, spans, [0])).toBe(100);
     expect(computeUnitCoverage({ lines: [{ line: 1, hits: 0 }] }, [])).toBe(100);
+  });
+
+  it("skips malformed statement coordinates when the source line map is supplied", () => {
+    const coverage = {
+      statements: [
+        { line: 1, column: 2, hits: 1 },
+        { line: 1, column: -1, hits: 0 },
+        { line: 2, column: 0, hits: 0 },
+      ],
+    };
+    const spans = [{ start: 0, end: 8, startLine: 1, endLine: 2 }];
+    expect(computeUnitCoverage(coverage, spans, [0])).toBe(100);
   });
 });

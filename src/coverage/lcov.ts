@@ -25,6 +25,10 @@ export function parseLcov(lcovText: string, root: string): CoverageData {
     }
   }
 
+  if (entries.size === 0 && lcovText.trim()) {
+    throw new Error("Invalid LCOV coverage: expected an SF record");
+  }
+
   const data: CoverageData = new Map();
   for (const [path, hitsByLine] of entries) {
     const lines = Array.from(hitsByLine, ([line, hits]) => ({ line, hits }));

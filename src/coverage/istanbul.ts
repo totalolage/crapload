@@ -9,6 +9,20 @@ function isInteger(value: unknown, minimum: number): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= minimum;
 }
 
+export function mergeIstanbulStatements(target: Map<string, StatementHit>, statements: readonly StatementHit[]): void {
+  const occurrences = new Map<string, number>();
+  for (const statement of statements) {
+    const position = `${statement.line}:${statement.column}`;
+    const occurrence = occurrences.get(position) ?? 0;
+    occurrences.set(position, occurrence + 1);
+    // Distinct statements in one file can start at the same coordinate.
+    const key = `${position}:${occurrence}`;
+    const previous = target.get(key);
+    if (previous) previous.hits += statement.hits;
+    else target.set(key, { ...statement });
+  }
+}
+
 export function parseIstanbul(jsonText: string, root: string): CoverageData {
   let report: unknown;
   try {
@@ -20,7 +34,7 @@ export function parseIstanbul(jsonText: string, root: string): CoverageData {
     throw new Error("Invalid Istanbul coverage JSON: expected an object keyed by file path");
   }
 
-  const data: CoverageData = new Map();
+  const files = new Map<string, Map<string, StatementHit>>();
   for (const [rawPath, entry] of Object.entries(report)) {
     if (!isRecord(entry) || !isRecord(entry.statementMap) || !isRecord(entry.s)) {
       throw new Error(`Invalid Istanbul coverage for "${rawPath}": expected statementMap and s objects`);
@@ -37,9 +51,11 @@ export function parseIstanbul(jsonText: string, root: string): CoverageData {
     }
 
     const path = normalizeCoveragePath(rawPath, root);
-    const existing = data.get(path)?.statements;
-    if (existing) existing.push(...statements);
-    else data.set(path, { statements });
+    const hits = files.get(path) ?? new Map();
+    mergeIstanbulStatements(hits, statements);
+    files.set(path, hits);
   }
+  const data: CoverageData = new Map();
+  for (const [path, hits] of files) data.set(path, { statements: Array.from(hits.values()) });
   return data;
 }

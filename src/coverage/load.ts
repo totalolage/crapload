@@ -1,7 +1,7 @@
 import { readFile, stat } from "node:fs/promises";
 import { extname, resolve } from "node:path";
 import type { CoverageData, CoverageFormat, FileCoverage, FunctionSpan, LineHit, LoadedCoverage, StatementHit } from "../types.js";
-import { parseIstanbul } from "./istanbul.js";
+import { mergeIstanbulStatements, parseIstanbul } from "./istanbul.js";
 import { parseLcov } from "./lcov.js";
 
 export { normalizeCoveragePath } from "./path.js";
@@ -47,12 +47,7 @@ export async function loadCoverage(files: readonly string[], root: string): Prom
       merged.set(path, hits);
       if (coverage.statements) {
         hits.statements ??= new Map();
-        for (const statement of coverage.statements) {
-          const key = `${statement.line}:${statement.column}`;
-          const previous = hits.statements.get(key);
-          if (previous) previous.hits += statement.hits;
-          else hits.statements.set(key, statement);
-        }
+        mergeIstanbulStatements(hits.statements, coverage.statements);
       }
       if (coverage.lines) {
         hits.lines ??= new Map();
@@ -90,21 +85,26 @@ export async function discoverDefaultCoverageFile(root: string): Promise<string 
   return undefined;
 }
 
-/** Provide the source's UTF-16 line starts to resolve Istanbul columns at body boundaries. */
+/** Istanbul statements take precedence over LCOV lines for the same file.
+ * Provide UTF-16 line starts to resolve Istanbul columns at body boundaries.
+ */
 export function computeUnitCoverage(
   fileCoverage: FileCoverage | undefined,
   spans: readonly FunctionSpan[],
   lineStarts?: readonly number[],
 ): number {
-  const entries = fileCoverage?.statements?.length ? fileCoverage.statements : fileCoverage?.lines;
+  const entries: readonly (StatementHit | LineHit)[] =
+    (fileCoverage?.statements?.length ? fileCoverage.statements : fileCoverage?.lines) ?? [];
   let total = 0;
   let covered = 0;
-  for (const entry of entries ?? []) {
-    const lineStart = lineStarts?.[entry.line - 1];
-    const nextLineStart = lineStarts?.[entry.line];
-    const position = "column" in entry && typeof entry.column === "number" && lineStart !== undefined
-      ? Math.min(lineStart + entry.column, nextLineStart === undefined ? Infinity : nextLineStart - 1)
-      : undefined;
+  for (const entry of entries) {
+    let position: number | undefined;
+    if ("column" in entry && lineStarts) {
+      const lineStart = lineStarts[entry.line - 1];
+      if (lineStart === undefined || entry.column < 0) continue;
+      const nextLineStart = lineStarts[entry.line] ?? Infinity;
+      position = Math.min(lineStart + entry.column, nextLineStart - 1);
+    }
     const inside = spans.some(span => entry.line >= span.startLine && entry.line <= span.endLine
       && (position === undefined || (position >= span.start && position < span.end)));
     if (!inside) continue;
