@@ -63,19 +63,33 @@ function statementCause(statement: StatementMeasure, factor: number): CauseItem 
   };
 }
 
+function untestedPoints(complexity: number, coverage: number): number {
+  if (coverage === 100) return 0;
+  const uncovered = 1 - coverage / 100;
+  const squared = complexity ** 2;
+  if (Number.isFinite(squared)) return squared * uncovered ** 3;
+  // Scale before squaring when partial coverage keeps the final term in range.
+  return (complexity * uncovered ** 1.5) ** 2;
+}
+
 export function scoreUnit(item: ScoreUnitInput, config: ResolvedConfig): UnitResult {
   const factor = config.calibrationFactor;
   const complexity = calibratedComplexity(item.rawComplexity, factor);
   const ordering = config.weights.ordering * item.upward.length;
-  const untested = item.coverage === null ? undefined
-    : item.coverage === 100 ? 0 : complexity ** 2 * (1 - item.coverage / 100) ** 3;
+  const untested = item.coverage === null ? undefined : untestedPoints(complexity, item.coverage);
   const score = (untested ?? 0) + complexity + ordering;
   if (!Number.isFinite(score)) throw new RangeError(`Score exceeds the numeric range for ${item.id}`);
   const raw: StatementParts = { operations: 0, conditions: 0, nesting: 0, paths: 0 };
   for (const { parts } of item.statements) {
     for (const key of STATEMENT_PARTS) raw[key] += parts[key];
   }
+  const scaledRaw = factor * item.rawComplexity;
+  const baseline = Number.isFinite(scaledRaw)
+    ? complexity - scaledRaw
+    : 1 - factor * Math.min(1, item.rawComplexity);
   const sources: ScoreSources = {
+    // Apply the baseline first so a negative offset can balance very large positive parts.
+    baseline,
     ...(untested === undefined ? {} : { untested }),
     ordering,
     operations: factor * raw.operations,
@@ -83,7 +97,6 @@ export function scoreUnit(item: ScoreUnitInput, config: ResolvedConfig): UnitRes
     nesting: factor * raw.nesting,
     paths: factor * raw.paths,
     variables: factor * item.variables.reduce((sum, variable) => sum + variable.penalty, 0),
-    baseline: complexity - factor * item.rawComplexity,
   };
 
   const causes: CauseItem[] = [];
@@ -113,6 +126,9 @@ export function scoreUnit(item: ScoreUnitInput, config: ResolvedConfig): UnitRes
       message: `${variable.name} is declared here and last used at line ${variable.lastUseLine}, ${variable.distance + 1} statements later.`,
       fix: "Declare it closer to where it is used.",
     });
+  }
+  if (!Object.values(sources).every(Number.isFinite) || causes.some(({ points }) => !Number.isFinite(points))) {
+    throw new RangeError(`Score breakdown exceeds the numeric range for ${item.id}`);
   }
   causes.sort((left, right) => right.points - left.points);
 

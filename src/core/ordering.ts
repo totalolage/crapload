@@ -6,8 +6,9 @@ import {
 import type { AnalysisUnit } from "./units.js";
 
 type MemberAccess = ts.PropertyAccessExpression | ts.ElementAccessExpression;
+type Access = "read" | "write" | "both" | "delete";
 
-function accessorUse(node: MemberAccess): "read" | "write" | "both" | "delete" {
+function accessOf(node: ts.Node): Access {
   let target: ts.Node = node;
   while (target.parent) {
     const parent = target.parent;
@@ -55,6 +56,15 @@ export function upwardCallees(
   }
   findInvoked(source);
 
+  function keysOf(expression: ts.Expression): string[] {
+    const type = checker.getTypeAtLocation(expression);
+    const keys: string[] = [];
+    for (const candidate of type.isUnion() ? type.types : [type]) {
+      if (candidate.isStringLiteral() || candidate.isNumberLiteral()) keys.push(String(candidate.value));
+    }
+    return keys;
+  }
+
   for (const unit of units) {
     if (unit.kind === "class-member" && ts.isClassElement(unit.declaration)) {
       members.set(unit.declaration, unit);
@@ -70,20 +80,36 @@ export function upwardCallees(
       if (callee && callee.start < caller.start) found.add(callee);
     }
 
-    function visitMember(node: MemberAccess): void {
-      const name = ts.isPropertyAccessExpression(node) ? node.name : unwrapExpression(node.argumentExpression);
-      const staticallyNamed = ts.isPropertyAccessExpression(node) || ts.isStringLiteralLike(name) || ts.isNumericLiteral(name);
-      const symbol = staticallyNamed ? checker.getSymbolAtLocation(name) : undefined;
+    function recordMember(symbol: ts.Symbol | undefined, access: Access): void {
       // An instantiated member can have a fresh symbol but retains its source declaration.
       for (const declaration of symbol?.declarations ?? []) {
         const callee = members.get(declaration);
         if (!callee) continue;
         if (ts.isGetAccessorDeclaration(declaration) || ts.isSetAccessorDeclaration(declaration)) {
-          const use = accessorUse(node);
           const direction = ts.isGetAccessorDeclaration(declaration) ? "read" : "write";
-          if (use !== "both" && use !== direction) continue;
+          if (access !== "both" && access !== direction) continue;
         }
         record(callee);
+      }
+    }
+
+    function readNamedMember(receiver: ts.Type, name: ts.PropertyName | undefined): void {
+      if (!name) return;
+      const keys = ts.isComputedPropertyName(name) ? keysOf(name.expression) : [name.text];
+      for (const key of keys) recordMember(checker.getPropertyOfType(receiver, key), "read");
+    }
+
+    function visitMember(node: MemberAccess): void {
+      if (members.size) {
+        const access = accessOf(node);
+        if (ts.isPropertyAccessExpression(node)) {
+          recordMember(checker.getSymbolAtLocation(node.name), access);
+        } else {
+          const receiver = checker.getNonNullableType(checker.getTypeAtLocation(node.expression));
+          for (const key of keysOf(node.argumentExpression)) {
+            recordMember(checker.getPropertyOfType(receiver, key), access);
+          }
+        }
       }
       visit(node.expression);
       if (ts.isElementAccessExpression(node)) visit(node.argumentExpression);
@@ -92,11 +118,9 @@ export function upwardCallees(
     function visit(node: ts.Node): void {
       if (ts.isTypeNode(node)) return;
       if (ts.isClassElement(node)) {
+        if (node.name && ts.isComputedPropertyName(node.name)) visit(node.name.expression);
         const fn = classMemberFunction(node);
-        if (fn) {
-          if (node.name && ts.isComputedPropertyName(node.name)) visit(node.name.expression);
-          visit(fn.body);
-        }
+        if (fn) visit(fn.body);
         return;
       }
       if (isScoredFunction(node)) {
@@ -113,6 +137,22 @@ export function upwardCallees(
       if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
         visitMember(node);
         return;
+      }
+      if (members.size && ts.isObjectBindingPattern(node)) {
+        const receiver = checker.getTypeAtLocation(node);
+        for (const element of node.elements) {
+          if (element.dotDotDotToken) continue;
+          const name = element.propertyName ?? (ts.isIdentifier(element.name) ? element.name : undefined);
+          readNamedMember(receiver, name);
+        }
+      }
+      if (members.size && ts.isObjectLiteralExpression(node) && accessOf(node) === "write") {
+        const receiver = checker.getTypeOfAssignmentPattern(node);
+        for (const property of node.properties) {
+          if (ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property)) {
+            readNamedMember(receiver, property.name);
+          }
+        }
       }
       if (ts.isIdentifier(node) || ts.isPrivateIdentifier(node)) {
         const symbol = referenceSymbol(node, checker);

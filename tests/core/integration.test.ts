@@ -87,3 +87,26 @@ it("keeps the path contribution finite when merges or expression outcomes exceed
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("fails the threshold when destructuring reads earlier class members", async () => {
+  const root = await mkdtemp(join(tmpdir(), "crapload-core-test-"));
+  try {
+    await writeFile(join(root, "fixture.ts"), `class Box {
+      get value() { return 1; }
+      method() { return 2; }
+    }
+    function caller(box: Box) {
+      const { value, method: invoke } = box;
+      return invoke() + value;
+    }`);
+    const report = await analyzeProject({ root, thresholds: { maxComplexity: 1.5 } });
+    expect(report.results.find(({ name }) => name === "caller")?.upward.map(({ name }) => name))
+      .toEqual(["Box.value", "Box.method"]);
+    expect(report.summary.passed).toBe(false);
+    expect(report.violations).toEqual([{
+      id: "fixture.ts::caller", reason: "exceeds-max-complexity", score: 3.03625, limit: 1.5,
+    }]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

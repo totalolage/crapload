@@ -69,3 +69,28 @@ it("rejects a score outside the numeric range before it can enter a report", () 
   const text = "function f() { work(); work(); work(); return work(); }";
   expect(() => analyzeFile(path, text, extreme)).toThrow("Score exceeds the numeric range for src/fixture.ts::f");
 });
+
+it("rejects nonfinite score components even when the headline fits", () => {
+  const extreme = resolveConfig({ calibrationFactor: Number.MAX_VALUE, weights: { flatOperation: 1 } });
+  expect(() => analyzeFile(path, "function f() { return f(); }", extreme))
+    .toThrow("Score breakdown exceeds the numeric range for src/fixture.ts::f");
+});
+
+it("keeps offsetting finite source points additive near the numeric limit", () => {
+  const large = resolveConfig({ calibrationFactor: 1e308, weights: { flatOperation: 1 } });
+  const unit = analyzeFile(path, "function f(x) { x + 1; !x; }", large).results[0];
+  expect(unit.sources).toMatchObject({ baseline: -1e308, operations: 1e308, conditions: 1e308 });
+  expect(Object.values(unit.sources).reduce((sum, points) => sum + points, 0)).toBe(unit.score);
+});
+
+it("keeps a partial-coverage score that fits even when complexity squared does not", () => {
+  const text = "function f() {\n" + "step();\n".repeat(9) + "return step();\n}";
+  const large = resolveConfig({ calibrationFactor: 1e155 / 4.5 });
+  const lines = Array.from({ length: 10 }, (_, index) => ({ line: index + 2, hits: index === 0 ? 0 : 1 }));
+  const unit = analyzeFile(path, text, large, { lines }).results[0];
+  expect(unit.coverage).toBe(90);
+  expect(unit.calibratedComplexity ** 2).toBe(Infinity);
+  expect(unit.score / 1e307).toBeCloseTo(1, 12);
+  expect(Object.values(unit.sources).every(Number.isFinite)).toBe(true);
+  expect(unit.causes.every(({ points }) => Number.isFinite(points))).toBe(true);
+});

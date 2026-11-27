@@ -140,6 +140,21 @@ it("resolves generic member references through their source declarations", () =>
   expect(report.find(({ name }) => name === "use")?.upward).toEqual([{ name: "Box.get", line: 2 }]);
 });
 
+it("resolves typed keys and assignment destructuring to earlier members", () => {
+  const report = results(`class Box<T> {
+    get value() { return 1; }
+    method(value: T) { return value; }
+  }
+  function keyed(box: Box<number>, key: "method") { return box[key](4); }
+  function assigned(box: Box<number>) { let value; ({ value } = box); return value; }
+  function readEither(box: Box<number>, key: "method" | "value") { return box[key]; }
+  `);
+  expect(report.find(({ name }) => name === "keyed")?.upward).toEqual([{ name: "Box.method", line: 3 }]);
+  expect(report.find(({ name }) => name === "assigned")?.upward).toEqual([{ name: "Box.value", line: 2 }]);
+  expect(report.find(({ name }) => name === "readEither")?.upward)
+    .toEqual([{ name: "Box.value", line: 2 }, { name: "Box.method", line: 3 }]);
+});
+
 it("charges accessors by access direction and exempts top-level computed names", () => {
   const report = results(`function key() { return "computed"; }
 class Entry {
@@ -156,6 +171,12 @@ class Entry {
     key: [], "Entry.value": [], "Entry.value#2": [],
     "Entry.read": [3], "Entry.write": [4], "Entry.update": [3, 4], "Entry.assign": [4], 'Entry.[key()]': [],
   });
+});
+
+it("tracks a field key computed while a caller defines a local class", () => {
+  const report = results(`function key() { return "field"; }
+function outer() { class Local { [key()] = 1 } return Local }`);
+  expect(report[1]).toMatchObject({ score: 2, upward: [{ name: "key", line: 1 }] });
 });
 
 it.each([["Widget", "Widget"], ["UI", "UI.Widget"]])(
