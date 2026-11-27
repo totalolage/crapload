@@ -258,6 +258,7 @@ it("preserves generic array properties through aliases, unions, and member expre
   const names = [
     "bound", "joined", "aliased", "aliasedArgument", "arrayAlias", "forwarded", "forwardedBound",
     "structuralAlias", "defaulted", "inherited", "inheritedGeneric", "identityAlias", "constrained",
+    "nestedIdentity", "nestedArrayIdentity",
   ];
   try {
     await writeFile(join(root, "fixture.ts"), `class Box { get value() { return 1; } }
@@ -310,6 +311,12 @@ it("preserves generic array properties through aliases, unions, and member expre
     }
     function constrained<T extends Holder<Box[]>>(xs: T) {
       let value; ([{value}] = xs.items); return value;
+    }
+    function nestedIdentity(xs: Identity<Identity<Holder<Box[]>>>) {
+      let value; ([{value}] = xs.items); return value;
+    }
+    function nestedArrayIdentity(xs: Holder<Identity<Identity<Box[]>>>) {
+      let value; ([{value}] = xs.items); return value;
     }`);
     const report = await analyzeProject({ root, thresholds: { maxComplexity: 1.5 } });
     for (const name of names) {
@@ -321,6 +328,26 @@ it("preserves generic array properties through aliases, unions, and member expre
     expect(report.violations).toEqual(names.map((name) => ({
       id: `fixture.ts::${name}`, reason: "exceeds-max-complexity", score: 2.0725, limit: 1.5,
     })));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("terminates expansion of a circular type alias in a source file being edited", async () => {
+  const root = await mkdtemp(join(tmpdir(), "crapload-core-test-"));
+  try {
+    await writeFile(join(root, "fixture.ts"), `class Box { get value() { return 1; } }
+    type Identity<T> = T;
+    type Recursive<T> = Identity<Recursive<T[]>>;
+    function cycle(xs: Recursive<Box>) {
+      let value;
+      ([{value}] = xs);
+      ([{value}] = xs.items);
+      return value;
+    }`);
+    const report = await analyzeProject({ root });
+    expect(report.results.map(({ name }) => name)).toEqual(["Box.value", "cycle"]);
+    expect(report.results[1].upward).toEqual([]);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

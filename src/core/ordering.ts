@@ -10,6 +10,13 @@ type Access = "read" | "write" | "both" | "delete";
 type DestructuringTarget = ts.BindingName | ts.Expression;
 type DestructuringPattern = ts.BindingPattern | ts.ObjectLiteralExpression | ts.ArrayLiteralExpression;
 type TypeBindings = ReadonlyMap<ts.Symbol, PatternReceiver>;
+type ExpansionTrace = ReadonlySet<ts.Symbol>;
+
+interface BindingTrace {
+  origins: WeakMap<PatternReceiver, ExpansionTrace>;
+  caller: ExpansionTrace;
+  declaration: ExpansionTrace;
+}
 
 interface PatternReceiver {
   type: ts.Type;
@@ -122,28 +129,29 @@ export function upwardCallees(
 
   function elementReceivers(receiver: PatternReceiver, index?: number): PatternReceiver[] {
     const flow = checker.getNonNullableType(receiver.type);
-    const visiting = new Set<ts.TypeNode>();
-    function collect(type: ts.TypeNode | undefined, bindings: TypeBindings | undefined): PatternReceiver[] {
-      if (!type || visiting.has(type)) return [];
-      visiting.add(type);
-      const elements = resolveElements(type, bindings);
-      visiting.delete(type);
-      return elements;
-    }
-    function resolveElements(type: ts.TypeNode, bindings: TypeBindings | undefined): PatternReceiver[] {
+    const origins = new WeakMap<PatternReceiver, ExpansionTrace>();
+    const following = new Set<PatternReceiver>();
+    const rootTrace: ExpansionTrace = new Set();
+
+    function collect(
+      type: ts.TypeNode | undefined,
+      bindings: TypeBindings | undefined,
+      expanding: ExpansionTrace,
+    ): PatternReceiver[] {
+      if (!type) return [];
       if (ts.isParenthesizedTypeNode(type) || ts.isOptionalTypeNode(type) ||
           (ts.isTypeOperatorNode(type) && type.operator === ts.SyntaxKind.ReadonlyKeyword)) {
-        return collect(type.type, bindings);
+        return collect(type.type, bindings, expanding);
       }
       if (ts.isUnionTypeNode(type)) {
-        return type.types.filter((part) => matchesFlow(part, flow)).flatMap((part) => collect(part, bindings));
+        return type.types.filter((part) => matchesFlow(part, flow)).flatMap((part) => collect(part, bindings, expanding));
       }
       if (ts.isArrayTypeNode(type)) return [annotatedReceiver(type.elementType, bindings)];
       if (ts.isTupleTypeNode(type)) {
         if (checker.isTupleType(flow) && !matchesFlow(type, flow)) return [];
         return type.elements.flatMap((part, position) => {
           if (ts.isRestTypeNode(part) || (ts.isNamedTupleMember(part) && part.dotDotDotToken)) {
-            return index === undefined || index >= position ? collect(part.type, bindings) : [];
+            return index === undefined || index >= position ? collect(part.type, bindings, expanding) : [];
           }
           return index === undefined || index === position
             ? [annotatedReceiver(ts.isNamedTupleMember(part) ? part.type : part, bindings)] : [];
@@ -152,20 +160,31 @@ export function upwardCallees(
       if (ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName)) {
         const symbol = checker.getSymbolAtLocation(type.typeName);
         const argument = symbol && bindings?.get(symbol);
-        if (argument?.annotation) return collect(argument.annotation, argument.bindings);
+        if (argument?.annotation) {
+          if (following.has(argument)) return [];
+          following.add(argument);
+          const elements = collect(argument.annotation, argument.bindings, origins.get(argument) ?? rootTrace);
+          following.delete(argument);
+          return elements;
+        }
         const declarations = symbol?.declarations;
         if (!declarations?.length && (type.typeName.text === "Array" || type.typeName.text === "ReadonlyArray") &&
             type.typeArguments?.length === 1) return [annotatedReceiver(type.typeArguments[0], bindings)];
+        if (!symbol || expanding.has(symbol)) return [];
+        const declarationTrace = new Set(expanding).add(symbol);
         for (const declaration of declarations ?? []) {
           if (ts.isTypeAliasDeclaration(declaration)) {
-            return collect(declaration.type, bindTypeParameters(declaration.typeParameters, type.typeArguments, bindings));
+            const scope = bindTypeParameters(declaration.typeParameters, type.typeArguments, bindings, {
+              origins, caller: expanding, declaration: declarationTrace,
+            });
+            return collect(declaration.type, scope, declarationTrace);
           }
-          if (ts.isTypeParameterDeclaration(declaration)) return collect(declaration.constraint, bindings);
+          if (ts.isTypeParameterDeclaration(declaration)) return collect(declaration.constraint, bindings, declarationTrace);
         }
       }
       return [];
     }
-    return collect(receiver.annotation, receiver.bindings);
+    return collect(receiver.annotation, receiver.bindings, rootTrace);
   }
 
   function declaredType(symbol: ts.Symbol | undefined): ts.TypeNode | undefined {
@@ -196,6 +215,7 @@ export function upwardCallees(
     parameters: readonly ts.TypeParameterDeclaration[] | undefined,
     argumentsOfType: readonly ts.TypeNode[] | undefined,
     bindings: TypeBindings | undefined,
+    trace: BindingTrace,
   ): TypeBindings | undefined {
     if (!parameters?.length) return bindings;
     const mapped = new Map(bindings);
@@ -203,27 +223,38 @@ export function upwardCallees(
       const symbol = checker.getSymbolAtLocation(parameter.name);
       if (!symbol) continue;
       const argument = argumentsOfType?.[index];
-      if (argument) mapped.set(symbol, annotatedReceiver(argument, bindings));
-      else if (parameter.default) mapped.set(symbol, annotatedReceiver(parameter.default, new Map(mapped)));
+      const value = argument ? annotatedReceiver(argument, bindings)
+        : parameter.default ? annotatedReceiver(parameter.default, new Map(mapped)) : undefined;
+      if (!value) continue;
+      mapped.set(symbol, value);
+      // Follow explicit arguments in the caller's expansion context. A default
+      // belongs to the declaration and can itself be recursive.
+      if (!trace.origins.has(value)) trace.origins.set(value, argument ? trace.caller : trace.declaration);
     }
     return mapped;
   }
 
   function annotationScopes(receiver: PatternReceiver, flow: ts.Type): (TypeBindings | undefined)[] {
     const scopes: (TypeBindings | undefined)[] = [];
-    const visiting = new Set<ts.Symbol>();
+    const origins = new WeakMap<PatternReceiver, ExpansionTrace>();
+    const following = new Set<PatternReceiver>();
+    const rootTrace: ExpansionTrace = new Set();
 
-    function collect(annotation: ts.TypeNode | undefined, bindings: TypeBindings | undefined): void {
+    function collect(
+      annotation: ts.TypeNode | undefined,
+      bindings: TypeBindings | undefined,
+      expanding: ExpansionTrace,
+    ): void {
       if (!annotation) {
         scopes.push(bindings);
       } else if (ts.isParenthesizedTypeNode(annotation) || ts.isOptionalTypeNode(annotation)) {
-        collect(annotation.type, bindings);
+        collect(annotation.type, bindings, expanding);
       } else if (ts.isUnionTypeNode(annotation) || ts.isIntersectionTypeNode(annotation)) {
         for (const part of annotation.types) {
-          if (matchesFlow(part, flow)) collect(part, bindings);
+          if (matchesFlow(part, flow)) collect(part, bindings, expanding);
         }
       } else if (ts.isTypeReferenceNode(annotation)) {
-        collectReference(checker.getSymbolAtLocation(annotation.typeName), annotation.typeArguments, bindings);
+        collectReference(checker.getSymbolAtLocation(annotation.typeName), annotation.typeArguments, bindings, expanding);
       } else {
         scopes.push(bindings);
       }
@@ -233,35 +264,41 @@ export function upwardCallees(
       symbol: ts.Symbol | undefined,
       argumentsOfType: readonly ts.TypeNode[] | undefined,
       bindings: TypeBindings | undefined,
+      expanding: ExpansionTrace,
     ): void {
-      if (!symbol || visiting.has(symbol)) return;
-      visiting.add(symbol);
+      if (!symbol) return;
       const bound = bindings?.get(symbol);
       if (bound?.annotation) {
-        collect(bound.annotation, bound.bindings);
-      } else {
-        for (const declaration of symbol.declarations ?? []) {
-          if (ts.isTypeAliasDeclaration(declaration)) {
-            collect(declaration.type, bindTypeParameters(declaration.typeParameters, argumentsOfType, bindings));
-          } else if (ts.isTypeParameterDeclaration(declaration)) {
-            collect(declaration.constraint, bindings);
-          } else if (ts.isInterfaceDeclaration(declaration) || ts.isClassDeclaration(declaration)) {
-            const scope = bindTypeParameters(declaration.typeParameters, argumentsOfType, bindings);
-            scopes.push(scope);
-            for (const heritage of declaration.heritageClauses ?? []) {
-              if (heritage.token !== ts.SyntaxKind.ExtendsKeyword) continue;
-              for (const base of heritage.types) {
-                const name = ts.isPropertyAccessExpression(base.expression) ? base.expression.name : base.expression;
-                collectReference(checker.getSymbolAtLocation(name), base.typeArguments, scope);
-              }
+        if (following.has(bound)) return;
+        following.add(bound);
+        collect(bound.annotation, bound.bindings, origins.get(bound) ?? rootTrace);
+        following.delete(bound);
+        return;
+      }
+      if (expanding.has(symbol)) return;
+      const declarationTrace = new Set(expanding).add(symbol);
+      const trace = { origins, caller: expanding, declaration: declarationTrace };
+      for (const declaration of symbol.declarations ?? []) {
+        if (ts.isTypeAliasDeclaration(declaration)) {
+          const scope = bindTypeParameters(declaration.typeParameters, argumentsOfType, bindings, trace);
+          collect(declaration.type, scope, declarationTrace);
+        } else if (ts.isTypeParameterDeclaration(declaration)) {
+          collect(declaration.constraint, bindings, declarationTrace);
+        } else if (ts.isInterfaceDeclaration(declaration) || ts.isClassDeclaration(declaration)) {
+          const scope = bindTypeParameters(declaration.typeParameters, argumentsOfType, bindings, trace);
+          scopes.push(scope);
+          for (const heritage of declaration.heritageClauses ?? []) {
+            if (heritage.token !== ts.SyntaxKind.ExtendsKeyword) continue;
+            for (const base of heritage.types) {
+              const name = ts.isPropertyAccessExpression(base.expression) ? base.expression.name : base.expression;
+              collectReference(checker.getSymbolAtLocation(name), base.typeArguments, scope, declarationTrace);
             }
           }
         }
       }
-      visiting.delete(symbol);
     }
 
-    collect(receiver.annotation, receiver.bindings);
+    collect(receiver.annotation, receiver.bindings, rootTrace);
     return scopes.length ? scopes : [receiver.bindings];
   }
 
