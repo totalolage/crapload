@@ -12,12 +12,16 @@ function expandBraces(pattern: string): string[] {
 }
 
 function segmentExpression(segment: string): string {
-  return segment.replace(/\*+|\?|\[([!^]?)(\][^\]]*|[^\]]+)\]|[\\^$.+()[\]{}|]/g, (token, negation, range) => {
-    if (token.startsWith("*")) return "[^/]*";
-    if (token === "?") return "[^/]";
-    if (range !== undefined) return `(?!/)[${negation ? "^" : ""}${range.replace(/[\\^[\]]/g, "\\$&")}]`;
-    return `\\${token}`;
-  });
+  return segment.replace(
+    /\\(.)|\*+|\?|\[([!^]?)(\][^\]]*|[^\]]+)\]|[\\^$.+()[\]{}|]/gs,
+    (token, escaped: string | undefined, negation: string | undefined, range: string | undefined) => {
+      if (escaped !== undefined) return escaped.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
+      if (token.startsWith("*")) return "[^/]*";
+      if (token === "?") return "[^/]";
+      if (range !== undefined) return `(?!/)[${negation ? "^" : ""}${range.replace(/[\\^[\]]/g, "\\$&")}]`;
+      return `\\${token}`;
+    },
+  );
 }
 
 // Compile once for discovery on both runtimes. A standalone ** can consume

@@ -87,9 +87,11 @@ describe("discoverFiles", () => {
       .toEqual(["src/a1.ts", "src/a2.tsx"]);
   });
 
-  it.each(["app/[[]slug]/**/*.tsx", "app/[[]slug[]]/**/*.tsx"])("matches literal brackets in %s", async (pattern) => {
-    const path = "app/[slug]/page.tsx";
-    const other = "app/slug/page.tsx";
+  it.each([
+    ["app/[[]slug]/**/*.tsx", "app/[slug]/page.tsx", "app/slug/page.tsx"],
+    ["app/[[]slug[]]/**/*.tsx", "app/[slug]/page.tsx", "app/slug/page.tsx"],
+    [String.raw`src/pages/\[id\].ts`, "src/pages/[id].ts", "src/pages/i.ts"],
+  ])("matches literal brackets in %s", async (pattern, path, other) => {
     await write(path);
     await write(other);
     const include = resolveConfig({ include: [pattern] });
