@@ -136,7 +136,7 @@ function openQuiz(html: string, saved = new Map<string, string>(), storageDenial
       const result = downloads.pop();
       if (!result) return undefined;
       expect(result.filename).toBe("ratings.json");
-      expect(result.blob.type).toBe("application/json");
+      expect(result.blob.type.split(";", 1)[0]).toBe("application/json");
       const file: CalibrateRatingsFile = JSON.parse(await result.blob.text());
       return file;
     },
