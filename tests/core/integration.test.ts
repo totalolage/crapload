@@ -258,7 +258,7 @@ it("preserves generic array properties through aliases, unions, and member expre
   const names = [
     "bound", "joined", "aliased", "aliasedArgument", "arrayAlias", "forwarded", "forwardedBound",
     "structuralAlias", "defaulted", "inherited", "inheritedGeneric", "identityAlias", "constrained",
-    "nestedIdentity", "nestedArrayIdentity",
+    "nestedIdentity", "nestedArrayIdentity", "explicitIdentityArgument", "defaultIdentityArgument", "defaultOwner",
   ];
   try {
     await writeFile(join(root, "fixture.ts"), `class Box { get value() { return 1; } }
@@ -270,6 +270,8 @@ it("preserves generic array properties through aliases, unions, and member expre
     interface DerivedGeneric<T> extends Holder<ReadonlyArray<T>> {}
     type Identity<T> = T;
     type IdentityHolder<T> = Identity<Holder<T>>;
+    type DefaultIdentity<T = DefaultIdentity<Box[]>> = T;
+    type DefaultOwner<T = DefaultOwner<Holder<Box[]>>> = T;
     type BoxBatch = Batch<readonly Box[]>;
     type Wrapped<T> = Holder<readonly T[]>;
     type Rows<T> = readonly T[];
@@ -316,6 +318,15 @@ it("preserves generic array properties through aliases, unions, and member expre
       let value; ([{value}] = xs.items); return value;
     }
     function nestedArrayIdentity(xs: Holder<Identity<Identity<Box[]>>>) {
+      let value; ([{value}] = xs.items); return value;
+    }
+    function explicitIdentityArgument(xs: DefaultIdentity<Box[]>) {
+      let value; ([{value}] = xs); return value;
+    }
+    function defaultIdentityArgument(xs: DefaultIdentity) {
+      let value; ([{value}] = xs); return value;
+    }
+    function defaultOwner(xs: DefaultOwner) {
       let value; ([{value}] = xs.items); return value;
     }`);
     const report = await analyzeProject({ root, thresholds: { maxComplexity: 1.5 } });

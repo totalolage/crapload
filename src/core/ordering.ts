@@ -10,7 +10,8 @@ type Access = "read" | "write" | "both" | "delete";
 type DestructuringTarget = ts.BindingName | ts.Expression;
 type DestructuringPattern = ts.BindingPattern | ts.ObjectLiteralExpression | ts.ArrayLiteralExpression;
 type TypeBindings = ReadonlyMap<ts.Symbol, PatternReceiver>;
-type ExpansionTrace = ReadonlySet<ts.Symbol>;
+// A terminating default can refer to its own alias at a distinct reference site.
+type ExpansionTrace = ReadonlySet<ts.TypeReferenceNode | ts.ExpressionWithTypeArguments>;
 
 interface BindingTrace {
   origins: WeakMap<PatternReceiver, ExpansionTrace>;
@@ -170,8 +171,8 @@ export function upwardCallees(
         const declarations = symbol?.declarations;
         if (!declarations?.length && (type.typeName.text === "Array" || type.typeName.text === "ReadonlyArray") &&
             type.typeArguments?.length === 1) return [annotatedReceiver(type.typeArguments[0], bindings)];
-        if (!symbol || expanding.has(symbol)) return [];
-        const declarationTrace = new Set(expanding).add(symbol);
+        if (!symbol || expanding.has(type)) return [];
+        const declarationTrace = new Set(expanding).add(type);
         for (const declaration of declarations ?? []) {
           if (ts.isTypeAliasDeclaration(declaration)) {
             const scope = bindTypeParameters(declaration.typeParameters, type.typeArguments, bindings, {
@@ -254,15 +255,15 @@ export function upwardCallees(
           if (matchesFlow(part, flow)) collect(part, bindings, expanding);
         }
       } else if (ts.isTypeReferenceNode(annotation)) {
-        collectReference(checker.getSymbolAtLocation(annotation.typeName), annotation.typeArguments, bindings, expanding);
+        collectReference(annotation, checker.getSymbolAtLocation(annotation.typeName), bindings, expanding);
       } else {
         scopes.push(bindings);
       }
     }
 
     function collectReference(
+      reference: ts.TypeReferenceNode | ts.ExpressionWithTypeArguments,
       symbol: ts.Symbol | undefined,
-      argumentsOfType: readonly ts.TypeNode[] | undefined,
       bindings: TypeBindings | undefined,
       expanding: ExpansionTrace,
     ): void {
@@ -275,8 +276,9 @@ export function upwardCallees(
         following.delete(bound);
         return;
       }
-      if (expanding.has(symbol)) return;
-      const declarationTrace = new Set(expanding).add(symbol);
+      if (expanding.has(reference)) return;
+      const declarationTrace = new Set(expanding).add(reference);
+      const argumentsOfType = reference.typeArguments;
       const trace = { origins, caller: expanding, declaration: declarationTrace };
       for (const declaration of symbol.declarations ?? []) {
         if (ts.isTypeAliasDeclaration(declaration)) {
@@ -291,7 +293,7 @@ export function upwardCallees(
             if (heritage.token !== ts.SyntaxKind.ExtendsKeyword) continue;
             for (const base of heritage.types) {
               const name = ts.isPropertyAccessExpression(base.expression) ? base.expression.name : base.expression;
-              collectReference(checker.getSymbolAtLocation(name), base.typeArguments, scope, declarationTrace);
+              collectReference(base, checker.getSymbolAtLocation(name), scope, declarationTrace);
             }
           }
         }
