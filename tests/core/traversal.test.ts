@@ -126,6 +126,13 @@ describe("measureUnit", () => {
     expect(measure(source).complexity).toBe(8.5);
   });
 
+  it("keeps Effect function finishers and nested Effect function callbacks at normal depth", () => {
+    const direct = "const f = Effect.fnUntraced(() => work(), () => finish());";
+    expect(measure(direct, { primary: true }).statements.map(statement => statement.depth)).toEqual([0, 0, 1]);
+    const nested = "const f = () => Effect.fn(() => work(), () => finish());";
+    expect(measure(nested).statements.map(statement => statement.depth)).toEqual([0, 1, 1]);
+  });
+
   it("uses the configured names for flat arguments and transparent direct callbacks", () => {
     const source = "const f = () => Other.gen(() => work()).pipe(outer(inner()));";
     const config = resolveConfig({ flatChainMethods: ["pipe"], transparentWrappers: ["*.gen"] });

@@ -12,6 +12,7 @@ const LOGICAL_TOKENS = new Map<ts.SyntaxKind, Logical>([
   [ts.SyntaxKind.QuestionQuestionToken, "nullish"],
   [ts.SyntaxKind.QuestionQuestionEqualsToken, "nullish"],
 ]);
+const EFFECT_PRIMARY_WRAPPERS = ["Effect.fn", "Effect.fnUntraced"];
 
 export function unwrapExpression(expression: ts.Expression): ts.Expression {
   while (
@@ -173,7 +174,10 @@ export function measureExpression(
       const flat = ts.isCallExpression(node) && ts.isPropertyAccessExpression(callee) &&
         (config.flatChainMethods.includes(callee.name.text) || matchesCallee(callee, config.flatChainMethods));
       const argumentDepth = flat ? callDepth : callDepth + 1;
-      const wrapper = ts.isCallExpression(node) && matchesCallee(callee, config.transparentWrappers);
+      // Effect function wrappers use the unit's designated primary body. Their other callbacks
+      // are ordinary nested bodies, including any callbacks in an Effect.fn call inside a unit.
+      const wrapper = ts.isCallExpression(node) &&
+        matchesCallee(callee, config.transparentWrappers) && !matchesCallee(callee, EFFECT_PRIMARY_WRAPPERS);
       for (const argument of node.arguments ?? []) {
         const inner = wrapper ? unwrapExpression(argument) : argument;
         const callback = wrapper && isInlineFunction(inner) ? inner : undefined;
