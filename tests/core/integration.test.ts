@@ -213,3 +213,42 @@ it("keeps nested defaults, specific index signatures, and array element types in
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("uses flow narrowing, instantiated types, and defaults inside untyped patterns", async () => {
+  const root = await mkdtemp(join(tmpdir(), "crapload-core-test-"));
+  try {
+    await writeFile(join(root, "fixture.ts"), `class Box { get value() { return 1; } }
+    class Plain { value = 0; }
+    type Tagged = ['box', Box] | ['plain', Plain];
+    function narrowed(xs: Tagged) {
+      if (xs[0] === 'box') return 0;
+      let value; ([, {value}] = xs); return value;
+    }
+    function fallback(input: any) {
+      const {payload: {inner: {value} = new Box()}} = input; return value;
+    }
+    interface Batch<T> { items: T[] }
+    function generic(xs: Batch<Box>) {
+      let value; ({items: [{value}]} = xs); return value;
+    }
+    function genericNested(xs: Batch<readonly Box[]>) {
+      let value; ({items: [[{value}]]} = xs); return value;
+    }
+    function fromUnion(xs: {items: Plain[]} | {items: Box[]}) {
+      let value; ({items: [{value}]} = xs); return value;
+    }`);
+    const report = await analyzeProject({ root, thresholds: { maxComplexity: 1.5 } });
+    expect(report.results.find(({ name }) => name === "narrowed")).toMatchObject({ score: 1.25375, upward: [] });
+    const scores = { fallback: 2, generic: 2.0725, genericNested: 2.0725, fromUnion: 2.0725 };
+    for (const [name, score] of Object.entries(scores)) {
+      expect(report.results.find((unit) => unit.name === name)).toMatchObject({
+        upward: [{ name: "Box.value", line: 1 }], score,
+      });
+    }
+    expect(report.violations).toEqual(Object.entries(scores).map(([name, score]) => ({
+      id: `fixture.ts::${name}`, reason: "exceeds-max-complexity", score, limit: 1.5,
+    })));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

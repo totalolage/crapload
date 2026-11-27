@@ -9,10 +9,12 @@ type MemberAccess = ts.PropertyAccessExpression | ts.ElementAccessExpression;
 type Access = "read" | "write" | "both" | "delete";
 type DestructuringTarget = ts.BindingName | ts.Expression;
 type DestructuringPattern = ts.BindingPattern | ts.ObjectLiteralExpression | ts.ArrayLiteralExpression;
+type TypeBindings = ReadonlyMap<ts.Symbol, PatternReceiver>;
 
 interface PatternReceiver {
   type: ts.Type;
   annotation?: ts.TypeNode;
+  bindings?: TypeBindings;
   restStart?: number;
 }
 
@@ -28,6 +30,16 @@ function asPattern(target: DestructuringTarget): DestructuringPattern | undefine
 function numericKey(key: string): number | undefined {
   const value = Number(key);
   if (Number.isFinite(value) && String(value) === key) return value;
+}
+
+function sameBindings(left: TypeBindings | undefined, right: TypeBindings | undefined): boolean {
+  if (left === right) return true;
+  if (!left || !right || left.size !== right.size) return false;
+  for (const [symbol, value] of left) {
+    const other = right.get(symbol);
+    if (other?.type !== value.type || other.annotation !== value.annotation || other.bindings !== value.bindings) return false;
+  }
+  return true;
 }
 
 function accessOf(node: MemberAccess): Access {
@@ -108,8 +120,12 @@ export function upwardCallees(
     return fallback ? [fallback] : [];
   }
 
-  function elementAnnotations(annotation: ts.TypeNode | undefined, index?: number): ts.TypeNode[] {
+  function elementAnnotations(annotation: ts.TypeNode | undefined, flow: ts.Type, index?: number): ts.TypeNode[] {
     const seen = new Set<ts.TypeNode>();
+    function canDescribeFlow(type: ts.TypeNode): boolean {
+      const declared = checker.getTypeFromTypeNode(type);
+      return checker.isTypeAssignableTo(declared, flow) || checker.isTypeAssignableTo(flow, declared);
+    }
     function collect(type: ts.TypeNode | undefined): ts.TypeNode[] {
       if (!type || seen.has(type)) return [];
       seen.add(type);
@@ -117,9 +133,10 @@ export function upwardCallees(
           (ts.isTypeOperatorNode(type) && type.operator === ts.SyntaxKind.ReadonlyKeyword)) {
         return collect(type.type);
       }
-      if (ts.isUnionTypeNode(type)) return type.types.flatMap(collect);
+      if (ts.isUnionTypeNode(type)) return type.types.filter(canDescribeFlow).flatMap(collect);
       if (ts.isArrayTypeNode(type)) return [type.elementType];
       if (ts.isTupleTypeNode(type)) {
+        if (checker.isTupleType(flow) && !canDescribeFlow(type)) return [];
         return type.elements.flatMap((part, position) => {
           if (ts.isRestTypeNode(part) || (ts.isNamedTupleMember(part) && part.dotDotDotToken)) {
             return index === undefined || index >= position ? collect(part.type) : [];
@@ -162,6 +179,38 @@ export function upwardCallees(
 
   function receiverOf(expression: ts.Expression): PatternReceiver {
     return { type: checker.getTypeAtLocation(expression), annotation: sourceAnnotation(expression) };
+  }
+
+  function bindingsFor(type: ts.Type, receiver: PatternReceiver): TypeBindings | undefined {
+    const inherited = receiver.bindings;
+    if (!(type.flags & ts.TypeFlags.Object) || !((type as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference)) {
+      return inherited;
+    }
+    const reference = type as ts.TypeReference;
+    const parameters = reference.target.typeParameters;
+    if (!parameters?.length) return inherited;
+    const argumentsOfType = checker.getTypeArguments(reference);
+    const { annotation } = receiver;
+    const declaredArguments = annotation && ts.isTypeReferenceNode(annotation) &&
+      checker.getSymbolAtLocation(annotation.typeName) === reference.target.symbol ? annotation.typeArguments : undefined;
+    const added = new Map(inherited);
+    for (const [index, parameter] of parameters.entries()) {
+      const type = argumentsOfType[index];
+      if (!type) continue;
+      const declared = declaredArguments?.[index];
+      const resolved = declared && annotatedReceiver(declared, inherited);
+      added.set(parameter.symbol, { ...resolved, type });
+    }
+    return added;
+  }
+
+  function annotatedReceiver(annotation: ts.TypeNode, bindings: TypeBindings | undefined): PatternReceiver {
+    if (bindings && ts.isTypeReferenceNode(annotation) && !annotation.typeArguments?.length) {
+      const symbol = checker.getSymbolAtLocation(annotation.typeName);
+      const argument = symbol && bindings.get(symbol);
+      if (argument) return argument;
+    }
+    return { type: checker.getTypeFromTypeNode(annotation), annotation, bindings };
   }
 
   function forEachElement(type: ts.Type, visit: (element: ts.Type) => void): void {
@@ -219,21 +268,25 @@ export function upwardCallees(
       }
 
       const type = checker.getNonNullableType(receiver.type);
-      const symbol = checker.getPropertyOfType(type, key);
-      recordMember(symbol, "read");
       const pattern = target && asPattern(target);
-      if (!pattern) return;
-      if (symbol) {
-        readPattern(pattern, { type: checker.getTypeOfSymbol(symbol), annotation: declaredType(symbol) });
-      } else {
-        for (const index of applicableIndexes(type, key)) {
-          readPattern(pattern, { type: index.type, annotation: index.declaration?.type });
+      for (const constituent of type.isUnion() ? type.types : [type]) {
+        const symbol = checker.getPropertyOfType(constituent, key);
+        recordMember(symbol, "read");
+        if (!pattern) continue;
+        const bindings = bindingsFor(constituent, receiver);
+        if (symbol) {
+          readPattern(pattern, { type: checker.getTypeOfSymbol(symbol), annotation: declaredType(symbol), bindings });
+        } else {
+          for (const index of applicableIndexes(constituent, key)) {
+            readPattern(pattern, { type: index.type, annotation: index.declaration?.type, bindings });
+          }
         }
       }
+      if (!pattern) return;
       const position = numericKey(key);
       if (position !== undefined && Number.isSafeInteger(position) && position >= 0) {
-        for (const annotation of elementAnnotations(receiver.annotation, position)) {
-          readPattern(pattern, { type: checker.getTypeFromTypeNode(annotation), annotation });
+        for (const annotation of elementAnnotations(receiver.annotation, type, position)) {
+          readPattern(pattern, annotatedReceiver(annotation, receiver.bindings));
         }
       }
     }
@@ -250,15 +303,15 @@ export function upwardCallees(
 
     function readPattern(pattern: DestructuringPattern, receiver: PatternReceiver): void {
       const scanned = scannedPatterns.get(pattern);
-      if (scanned?.some(({ type, annotation, restStart }) =>
-        type === receiver.type && annotation === receiver.annotation && restStart === receiver.restStart)) return;
+      if (scanned?.some(({ type, annotation, bindings, restStart }) =>
+        type === receiver.type && annotation === receiver.annotation && restStart === receiver.restStart &&
+        sameBindings(bindings, receiver.bindings))) return;
       if (scanned) scanned.push(receiver);
       else scannedPatterns.set(pattern, [receiver]);
 
       if (ts.isObjectBindingPattern(pattern)) {
         for (const element of pattern.elements) {
           if (element.dotDotDotToken) continue;
-          readBindingDefault(element);
           const name = element.propertyName ?? (ts.isIdentifier(element.name) ? element.name : undefined);
           readNamedMember(receiver, name, element.name);
         }
@@ -273,7 +326,6 @@ export function upwardCallees(
           const binding = ts.isBindingElement(element);
           const spread = ts.isSpreadElement(element);
           const target = binding ? element.name : spread ? element.expression : element;
-          if (binding) readBindingDefault(element);
           if (spread || (binding && element.dotDotDotToken)) {
             const restPattern = asPattern(target);
             const restStart = (receiver.restStart ?? 0) + index;
@@ -329,6 +381,7 @@ export function upwardCallees(
         visitMember(node);
         return;
       }
+      if (members.size && ts.isBindingElement(node)) readBindingDefault(node);
       if (members.size && ts.isVariableDeclaration(node)) {
         const pattern = asPattern(node.name);
         if (pattern) {
@@ -348,8 +401,8 @@ export function upwardCallees(
         if (pattern) {
           const receiver = receiverOf(node.expression);
           forEachElement(receiver.type, type => readPattern(pattern, { type }));
-          for (const annotation of elementAnnotations(receiver.annotation)) {
-            readPattern(pattern, { type: checker.getTypeFromTypeNode(annotation), annotation });
+          for (const annotation of elementAnnotations(receiver.annotation, receiver.type)) {
+            readPattern(pattern, annotatedReceiver(annotation, receiver.bindings));
           }
         }
       }
