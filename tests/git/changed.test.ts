@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getChangedFiles, GitError, parseUnifiedZeroDiff, unitOverlapsChangedRanges } from "../../src/git/index.js";
 
 describe("parseUnifiedZeroDiff", () => {
@@ -37,8 +37,8 @@ describe("parseUnifiedZeroDiff", () => {
     ].join("\n");
 
     expect(parseUnifiedZeroDiff(diff)).toEqual(new Map([
-      [join("src", "first.ts"), [{ startLine: 2, endLine: 2 }, { startLine: 10, endLine: 11 }]],
-      [join("src", "new.ts"), [{ startLine: 1, endLine: 2 }]],
+      ["src/first.ts", [{ startLine: 2, endLine: 2 }, { startLine: 10, endLine: 11 }]],
+      ["src/new.ts", [{ startLine: 1, endLine: 2 }]],
     ]));
   });
 
@@ -46,6 +46,13 @@ describe("parseUnifiedZeroDiff", () => {
     const diff = '--- /dev/null\n+++ "b/é\\tfile.ts"\n@@ -0,0 +1 @@\n+added\n';
     expect(parseUnifiedZeroDiff(diff)).toEqual(new Map([
       ["é\tfile.ts", [{ startLine: 1, endLine: 1 }]],
+    ]));
+  });
+
+  it("returns repository-relative paths when a root is supplied", () => {
+    const diff = "--- /dev/null\n+++ b/src/new.ts\n@@ -0,0 +1 @@\n+new\n";
+    expect(parseUnifiedZeroDiff(diff, tmpdir())).toEqual(new Map([
+      ["src/new.ts", [{ startLine: 1, endLine: 1 }]],
     ]));
   });
 });
@@ -97,7 +104,7 @@ describe("getChangedFiles", () => {
 
     expect(await getChangedFiles(root)).toEqual(new Map());
     expect(await getChangedFiles(root, "main")).toEqual(new Map([
-      [join(root, "changes.ts"), [{ startLine: 4, endLine: 4 }]],
+      ["changes.ts", [{ startLine: 4, endLine: 4 }]],
     ]));
   });
 
@@ -119,9 +126,9 @@ describe("getChangedFiles", () => {
     await write("outside.ignored", "ignored");
 
     expect(await getChangedFiles(root, "HEAD")).toEqual(new Map([
-      [join(root, "with space.ts"), [{ startLine: 2, endLine: 2 }, { startLine: 4, endLine: 4 }]],
-      [join(root, quoted), [{ startLine: 1, endLine: 1 }]],
-      [join(root, "new\nfile.ts"), [{ startLine: 1, endLine: 2 }]],
+      ["with space.ts", [{ startLine: 2, endLine: 2 }, { startLine: 4, endLine: 4 }]],
+      [quoted, [{ startLine: 1, endLine: 1 }]],
+      ["new\nfile.ts", [{ startLine: 1, endLine: 2 }]],
     ]));
   });
 
@@ -140,7 +147,7 @@ describe("getChangedFiles", () => {
     await unlink(join(root, "removed.ts"));
 
     expect(await getChangedFiles(root, "main")).toEqual(new Map([
-      [join(root, "changes.ts"), [
+      ["changes.ts", [
         { startLine: 1, endLine: 1 },
         { startLine: 3, endLine: 5 },
         { startLine: 8, endLine: 8 },
@@ -158,7 +165,7 @@ describe("getChangedFiles", () => {
     await write("move.ts", "A");
 
     expect(await getChangedFiles(root, "main")).toEqual(new Map([
-      [join(root, "move.ts"), [{ startLine: 1, endLine: 1 }]],
+      ["move.ts", [{ startLine: 1, endLine: 1 }]],
     ]));
   });
 
@@ -176,7 +183,7 @@ describe("getChangedFiles", () => {
     git("config", "core.filemode", "false");
 
     expect(await getChangedFiles(root, "main")).toEqual(new Map([
-      [join(root, "mode.ts"), [{ startLine: 1, endLine: 1 }]],
+      ["mode.ts", [{ startLine: 1, endLine: 1 }]],
     ]));
   });
 
@@ -187,7 +194,7 @@ describe("getChangedFiles", () => {
     git("mv", "source.ts", "destination.ts");
 
     expect(await getChangedFiles(root)).toEqual(new Map([
-      [join(root, "destination.ts"), [{ startLine: 1, endLine: 2 }]],
+      ["destination.ts", [{ startLine: 1, endLine: 2 }]],
     ]));
   });
 
@@ -202,8 +209,8 @@ describe("getChangedFiles", () => {
     await write("package/new.ts", "first", "second");
 
     expect(await getChangedFiles(join(root, "package"))).toEqual(new Map([
-      [join(root, "package", "inside.ts"), [{ startLine: 1, endLine: 1 }]],
-      [join(root, "package", "new.ts"), [{ startLine: 1, endLine: 2 }]],
+      ["inside.ts", [{ startLine: 1, endLine: 1 }]],
+      ["new.ts", [{ startLine: 1, endLine: 2 }]],
     ]));
   });
 
@@ -216,7 +223,7 @@ describe("getChangedFiles", () => {
     await unlink(join(root, "removed.ts"));
 
     expect(await getChangedFiles(root)).toEqual(new Map([
-      [join(root, "first.ts"), [{ startLine: 1, endLine: 2 }]],
+      ["first.ts", [{ startLine: 1, endLine: 2 }]],
     ]));
     await expect(getChangedFiles(root, "main")).rejects.toBeInstanceOf(GitError);
   });
@@ -228,5 +235,73 @@ describe("getChangedFiles", () => {
     commit("base");
     await expect(getChangedFiles(root, "missing-ref")).rejects.toBeInstanceOf(GitError);
     await expect(getChangedFiles(root, "--help")).rejects.toBeInstanceOf(GitError);
+  });
+
+  it("maps Git lines to TypeScript lines for tracked and untracked source", async () => {
+    git("init", "-q", "-b", "main");
+    await writeFile(join(root, "tracked.ts"), "const a = 1;\rconst b = 2;\nconst c = 3;\n");
+    commit("base");
+    git("switch", "-qc", "feature");
+    await writeFile(join(root, "tracked.ts"), "const a = 1;\rconst b = 2;\nconst c = 4;\n");
+    commit("branch edit");
+    await writeFile(join(root, "tracked.ts"), "const a = 1;\rconst b = 3;\nconst c = 4;\n");
+    await writeFile(join(root, "untracked.ts"), "const a = 1;\rconst b = 2;\u2028const c = 3;\r\n");
+
+    expect(await getChangedFiles(root)).toEqual(new Map([
+      ["tracked.ts", [{ startLine: 1, endLine: 2 }]],
+      ["untracked.ts", [{ startLine: 1, endLine: 3 }]],
+    ]));
+    expect((await getChangedFiles(root, "main")).get("tracked.ts")).toEqual([{ startLine: 1, endLine: 3 }]);
+  });
+
+  it("discards inherited Git diff context settings", async () => {
+    git("init", "-q", "-b", "main");
+    await write("changes.ts", "one", "two", "three");
+    commit("base");
+    await write("changes.ts", "one", "edited", "three");
+
+    vi.stubEnv("GIT_DIFF_OPTS", "--unified=3");
+    try {
+      expect((await getChangedFiles(root)).get("changes.ts")).toEqual([{ startLine: 2, endLine: 2 }]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("reports an unresolved index even if its working file matches HEAD", async () => {
+    git("init", "-q", "-b", "main");
+    await write("conflict.ts", "base");
+    commit("base");
+    git("switch", "-qc", "feature");
+    await write("conflict.ts", "feature");
+    commit("feature edit");
+    git("switch", "-q", "main");
+    await write("conflict.ts", "main");
+    commit("main edit");
+    expect(() => git("-c", "user.name=Test", "-c", "user.email=test@example.test", "merge", "feature")).toThrow();
+    await write("conflict.ts", "main");
+
+    await expect(getChangedFiles(root)).rejects.toThrow("unresolved Git index conflicts");
+  });
+
+  it("ignores submodule patches even when inline submodule diffs are configured", async () => {
+    git("init", "-q", "-b", "main");
+    await mkdir(join(root, "submodule"));
+    git("-C", "submodule", "init", "-q", "-b", "main");
+    await write("submodule/inside.ts", "old");
+    git("-C", "submodule", "add", "--all");
+    git("-C", "submodule", "-c", "user.name=Test", "-c", "user.email=test@example.test",
+      "-c", "commit.gpgsign=false", "commit", "-qm", "submodule commit");
+    const subHead = git("-C", "submodule", "rev-parse", "HEAD");
+    git("update-index", "--add", "--cacheinfo", `160000,${subHead},submodule`);
+    git("-c", "user.name=Test", "-c", "user.email=test@example.test", "-c", "commit.gpgsign=false", "commit", "-qm", "parent commit");
+    git("config", "diff.submodule", "diff");
+    await write("submodule/inside.ts", "new");
+    git("-C", "submodule", "add", "--all");
+    git("-C", "submodule", "-c", "user.name=Test", "-c", "user.email=test@example.test",
+      "-c", "commit.gpgsign=false", "commit", "-qm", "submodule edit");
+    expect(git("diff", "HEAD")).toContain("+++ b/submodule/inside.ts");
+
+    expect(await getChangedFiles(root, "HEAD")).toEqual(new Map());
   });
 });

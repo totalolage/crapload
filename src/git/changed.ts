@@ -1,13 +1,13 @@
 import { execFile } from "node:child_process";
 import { lstat, readFile } from "node:fs/promises";
-import { normalize, resolve } from "node:path";
+import { isAbsolute, posix, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import type { ChangedFilesMap, LineRange } from "../types.js";
 
 const execFileAsync = promisify(execFile);
 const diffArgs = [
   "-c", "core.quotePath=true", "diff", "--patch", "--unified=0", "--inter-hunk-context=0",
-  "--relative", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
+  "--relative", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=all",
   "--src-prefix=a/", "--dst-prefix=b/",
 ];
 const quotedControls: Record<string, string> = {
@@ -33,7 +33,11 @@ export class GitError extends Error {
 
 async function git(root: string, args: string[], allowMissingHead = false): Promise<string> {
   try {
-    const { stdout } = await execFileAsync("git", args, { cwd: root, maxBuffer: Infinity });
+    const { stdout } = await execFileAsync("git", args, {
+      cwd: root,
+      env: { ...process.env, GIT_DIFF_OPTS: undefined },
+      maxBuffer: Infinity,
+    });
     return stdout;
   } catch (error) {
     if (allowMissingHead && error instanceof Error && "code" in error && error.code === 1) {
@@ -56,7 +60,9 @@ function diffPath(header: string, root?: string): string | undefined {
     });
   }
   path = path.replace(/^[ab]\//, "");
-  return root === undefined ? normalize(path) : resolve(root, path);
+  return root !== undefined && isAbsolute(path)
+    ? relative(root, path).split(sep).join("/")
+    : posix.normalize(path);
 }
 
 function parsePatch(diffOutput: string, root?: string): Map<string, FilePatch> {
@@ -119,7 +125,7 @@ function parseLocalDiff(diffOutput: string, root: string, committed: ChangedFile
   if (patchStart === -1) return parsePatch(diffOutput, root);
 
   for (const entry of diffOutput.slice(0, patchStart).split("\0")) {
-    if (entry.startsWith("-\t-\t")) committed.delete(resolve(root, entry.slice(4)));
+    if (entry.startsWith("-\t-\t")) committed.delete(posix.normalize(entry.slice(4)));
   }
   return parsePatch(diffOutput.slice(patchStart + 2), root);
 }
@@ -172,26 +178,41 @@ function mergeRanges(ranges: LineRange[]): LineRange[] {
   return merged;
 }
 
-async function addWholeFiles(changed: ChangedFilesMap, root: string, fileList: string): Promise<void> {
-  for (const name of fileList.split("\0")) {
-    if (name === "") continue;
-    const path = resolve(root, name);
-    try {
-      if (!(await lstat(path)).isFile()) continue;
-      const contents = await readFile(path, "utf8");
-      let lines = 0;
-      for (let index = contents.indexOf("\n"); index !== -1; index = contents.indexOf("\n", index + 1)) {
-        lines++;
-      }
-      if (contents.length > 0 && !contents.endsWith("\n")) lines++;
-      if (lines > 0) changed.set(path, [{ startLine: 1, endLine: lines }]);
-    } catch (error) {
-      if (error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR")) {
-        continue;
-      }
-      throw new GitError(`Could not read ${path}`, { cause: error });
+async function readSource(root: string, name: string): Promise<string | undefined> {
+  const path = resolve(root, name);
+  try {
+    if ((await lstat(path)).isFile()) return await readFile(path, "utf8");
+  } catch (error) {
+    if (error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR")) {
+      return undefined;
     }
+    throw new GitError(`Could not read ${path}`, { cause: error });
   }
+  return undefined;
+}
+
+function sourceRanges(contents: string, ranges: LineRange[]): LineRange[] {
+  if (!/\r(?!\n)|[\u2028\u2029]/.test(contents)) return ranges;
+
+  // Git counts LF-delimited lines. TypeScript also recognizes lone CR and Unicode separators.
+  const gitLines: LineRange[] = [];
+  let startLine = 1;
+  let endLine = 1;
+  for (const line of contents.matchAll(/\r\n|[\r\n\u2028\u2029]/g)) {
+    if (line[0].endsWith("\n")) {
+      gitLines.push({ startLine, endLine });
+      startLine = endLine + 1;
+    }
+    endLine++;
+  }
+  if (!contents.endsWith("\n")) {
+    gitLines.push({ startLine, endLine: /[\r\u2028\u2029]$/.test(contents) ? endLine - 1 : endLine });
+  }
+
+  return ranges.map(range => ({
+    startLine: gitLines[range.startLine - 1]?.startLine ?? range.startLine,
+    endLine: gitLines[range.endLine - 1]?.endLine ?? range.endLine,
+  }));
 }
 
 export async function getChangedFiles(root: string, ref?: string): Promise<ChangedFilesMap> {
@@ -207,11 +228,13 @@ export async function getChangedFiles(root: string, ref?: string): Promise<Chang
   const base = ref === undefined ? undefined
     : (await git(root, ["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`])).trim();
 
-  const [localDiff, branchDiff, wholeFiles] = await Promise.all([
+  const [localDiff, branchDiff, wholeFiles, unmerged] = await Promise.all([
     head ? git(root, [...diffArgs, "--numstat", "-z", head, "--"]) : "",
     base ? git(root, [...diffArgs, `${base}...${head}`, "--"]) : "",
     git(root, ["ls-files", "-z", "--others", "--exclude-standard", ...(head ? [] : ["--cached"]), "--"]),
+    git(root, ["ls-files", "-z", "--unmerged", "--"]),
   ]);
+  if (unmerged) throw new GitError("Cannot detect changed ranges with unresolved Git index conflicts");
 
   const changed = parseUnifiedZeroDiff(branchDiff, root);
   const local = parseLocalDiff(localDiff, root, changed);
@@ -220,7 +243,19 @@ export async function getChangedFiles(root: string, ref?: string): Promise<Chang
     if (ranges.length > 0) changed.set(path, ranges);
     else changed.delete(path);
   }
-  await addWholeFiles(changed, root, wholeFiles);
+  for (const [path, ranges] of changed) {
+    const contents = await readSource(root, path);
+    if (contents === undefined) changed.delete(path);
+    else changed.set(path, sourceRanges(contents, ranges));
+  }
+  for (const path of wholeFiles.split("\0")) {
+    if (!path) continue;
+    const contents = await readSource(root, path);
+    if (!contents) continue;
+    const breaks = contents.match(/\r\n|[\r\n\u2028\u2029]/g)?.length ?? 0;
+    const lines = breaks + (/[\r\n\u2028\u2029]$/.test(contents) ? 0 : 1);
+    changed.set(posix.normalize(path), [{ startLine: 1, endLine: lines }]);
+  }
   return changed;
 }
 
