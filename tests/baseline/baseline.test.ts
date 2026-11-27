@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -122,6 +122,34 @@ describe("baseline files", () => {
   ])("rejects malformed baseline %s with the invalid field", async (contents, reason) => {
     await writeFile(file, contents, "utf8");
     await expect(readBaseline(file)).rejects.toThrow(reason);
+  });
+
+  it.each(["read", "::read", "src/a.ts::", "/src/a.ts::read", "C:/src/a.ts::read"])(
+    "identifies malformed unit ID %j",
+    async (id) => {
+      await writeFile(file, JSON.stringify({
+        schemaVersion: 1,
+        calibrationFactor: 0.0725,
+        maxScore: 30,
+        entries: { [id]: { score: 40 } },
+      }), "utf8");
+
+      await expect(readBaseline(file)).rejects.toThrow(`invalid unit ID ${JSON.stringify(id)}`);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")("preserves permissions when replacing an existing file", async () => {
+    const baseline = createBaseline(report([unit("src/a.ts::read", 31)]), 30);
+    const previousUmask = process.umask(0o022);
+    try {
+      await writeFile(file, "{}", { mode: 0o600 });
+      await writeBaseline(file, baseline);
+
+      expect((await stat(file)).mode & 0o777).toBe(0o600);
+      expect(await readBaseline(file)).toEqual(baseline);
+    } finally {
+      process.umask(previousUmask);
+    }
   });
 
   it("leaves one complete file when writers overlap", async () => {

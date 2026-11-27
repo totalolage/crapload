@@ -1,5 +1,5 @@
-import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { chmod, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { dirname, join, win32 } from "node:path";
 import { DEFAULT_CONFIG } from "../config.js";
 import type { AnalyzeReport, BaselineCheckResult, BaselineEntry, BaselineFile, UnitResult } from "../types.js";
 
@@ -59,7 +59,10 @@ export async function readBaseline(filePath: string): Promise<BaselineFile> {
   if (!isRecord(entries)) throw invalid("entries must be an object");
 
   const parsedEntries = Object.entries(entries).map(([id, entry]): [string, BaselineEntry] => {
-    if (id.trim() === "") throw invalid("entry IDs must be non-empty strings");
+    const separator = id.indexOf("::");
+    if (separator <= 0 || separator + 2 === id.length || win32.isAbsolute(id.slice(0, separator))) {
+      throw invalid(`invalid unit ID ${JSON.stringify(id)} (expected <relative-path>::<unit-name>)`);
+    }
     if (!isRecord(entry) || !isNonnegativeNumber(entry.score)) {
       throw invalid(`entries[${JSON.stringify(id)}].score must be a finite non-negative number`);
     }
@@ -79,6 +82,11 @@ export async function writeBaseline(filePath: string, baseline: BaselineFile): P
   try {
     const temporaryFile = join(directory, "baseline.json");
     await writeFile(temporaryFile, contents, "utf8");
+    const destination = await stat(filePath).catch((error: unknown) => {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+      throw error;
+    });
+    if (destination) await chmod(temporaryFile, destination.mode & 0o777);
     await rename(temporaryFile, filePath);
   } finally {
     await rm(directory, { recursive: true, force: true });
