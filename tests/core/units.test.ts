@@ -148,11 +148,13 @@ it("resolves typed keys and assignment destructuring to earlier members", () => 
   function keyed(box: Box<number>, key: "method") { return box[key](4); }
   function assigned(box: Box<number>) { let value; ({ value } = box); return value; }
   function assignedTuple(tuple: [Box<number>]) { let value; ([{ value }] = tuple); return value; }
+  function boundTuple(tuple: [Box<number>, Box<number>]) { for (const { value } of tuple) work(value); }
   function readEither(box: Box<number>, key: "method" | "value") { return box[key]; }
   `);
   expect(report.find(({ name }) => name === "keyed")?.upward).toEqual([{ name: "Box.method", line: 3 }]);
   expect(report.find(({ name }) => name === "assigned")?.upward).toEqual([{ name: "Box.value", line: 2 }]);
   expect(report.find(({ name }) => name === "assignedTuple")?.upward).toEqual([{ name: "Box.value", line: 2 }]);
+  expect(report.find(({ name }) => name === "boundTuple")?.upward).toEqual([{ name: "Box.value", line: 2 }]);
   expect(report.find(({ name }) => name === "readEither")?.upward)
     .toEqual([{ name: "Box.value", line: 2 }, { name: "Box.method", line: 3 }]);
 });

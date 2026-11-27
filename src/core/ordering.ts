@@ -7,8 +7,30 @@ import type { AnalysisUnit } from "./units.js";
 
 type MemberAccess = ts.PropertyAccessExpression | ts.ElementAccessExpression;
 type Access = "read" | "write" | "both" | "delete";
+type DestructuringTarget = ts.BindingName | ts.Expression;
+type DestructuringPattern = ts.BindingPattern | ts.ObjectLiteralExpression | ts.ArrayLiteralExpression;
 
-function accessOf(node: ts.Node): Access {
+interface PatternReceiver {
+  type: ts.Type;
+  arrayElement?: ts.Type;
+  restStart?: number;
+}
+
+function asPattern(target: DestructuringTarget): DestructuringPattern | undefined {
+  if (ts.isObjectBindingPattern(target) || ts.isArrayBindingPattern(target)) return target;
+  const expression = unwrapExpression(target);
+  if (ts.isObjectLiteralExpression(expression) || ts.isArrayLiteralExpression(expression)) return expression;
+  if (ts.isBinaryExpression(expression) && expression.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+    return asPattern(expression.left);
+  }
+}
+
+function numericKey(key: string): number | undefined {
+  const value = Number(key);
+  if (Number.isFinite(value) && String(value) === key) return value;
+}
+
+function accessOf(node: MemberAccess): Access {
   let target: ts.Node = node;
   while (target.parent) {
     const parent = target.parent;
@@ -72,6 +94,66 @@ export function upwardCallees(
     return keys;
   }
 
+  function indexedValue(receiver: ts.Type, key: string): ts.Type | undefined {
+    const indexes = checker.getIndexInfosOfType(receiver);
+    if (!indexes.length) return;
+    const number = numericKey(key);
+    if (number !== undefined) {
+      const literal = checker.getNumberLiteralType(number);
+      const index = indexes.find(({ keyType }) => checker.isTypeAssignableTo(literal, keyType));
+      if (index) return index.type;
+    }
+    const literal = checker.getStringLiteralType(key);
+    return indexes.find(({ keyType }) => checker.isTypeAssignableTo(literal, keyType))?.type;
+  }
+
+  function annotatedArrayElement(type: ts.TypeNode | undefined): ts.Type | undefined {
+    if (!type) return;
+    if (ts.isParenthesizedTypeNode(type) ||
+        (ts.isTypeOperatorNode(type) && type.operator === ts.SyntaxKind.ReadonlyKeyword)) {
+      return annotatedArrayElement(type.type);
+    }
+    if (ts.isArrayTypeNode(type)) return checker.getTypeFromTypeNode(type.elementType);
+    if (ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName) &&
+        (type.typeName.text === "Array" || type.typeName.text === "ReadonlyArray") &&
+        !checker.getSymbolAtLocation(type.typeName)?.declarations?.length && type.typeArguments?.length === 1) {
+      return checker.getTypeFromTypeNode(type.typeArguments[0]);
+    }
+  }
+
+  function sourceArrayElement(expression: ts.Expression): ts.Type | undefined {
+    if (ts.isParenthesizedExpression(expression)) return sourceArrayElement(expression.expression);
+    if (ts.isAsExpression(expression) || ts.isTypeAssertionExpression(expression)) {
+      return annotatedArrayElement(expression.type);
+    }
+    const node = unwrapExpression(expression);
+    if (!ts.isIdentifier(node) && !ts.isPropertyAccessExpression(node)) return;
+    const symbol = checker.getSymbolAtLocation(ts.isIdentifier(node) ? node : node.name);
+    const declaration = symbol?.valueDeclaration;
+    if (declaration && (ts.isParameter(declaration) || ts.isVariableDeclaration(declaration) ||
+        ts.isPropertyDeclaration(declaration) || ts.isPropertySignature(declaration))) {
+      // noLib can erase the array's index type while preserving its declared element type.
+      return annotatedArrayElement(declaration.type);
+    }
+  }
+
+  function forEachElement(type: ts.Type, visit: (element: ts.Type) => void): void {
+    const receiver = checker.getBaseConstraintOfType(type) ?? type;
+    if (receiver.isUnion()) {
+      for (const member of receiver.types) forEachElement(member, visit);
+    } else if (checker.isTupleType(receiver)) {
+      // With noLib, tuples retain type arguments but have no numeric index signature.
+      const tuple = receiver as ts.TupleTypeReference;
+      for (const [index, element] of checker.getTypeArguments(tuple).entries()) {
+        if (tuple.target.elementFlags[index] & ts.ElementFlags.Variadic) forEachElement(element, visit);
+        else visit(element);
+      }
+    } else {
+      const element = checker.getIndexTypeOfType(receiver, ts.IndexKind.Number);
+      if (element) visit(element);
+    }
+  }
+
   for (const unit of units) {
     if (unit.kind === "class-member" && ts.isClassElement(unit.declaration)) {
       members.set(unit.declaration, unit);
@@ -100,37 +182,60 @@ export function upwardCallees(
       }
     }
 
-    function readNamedMember(receiver: ts.Type, name: ts.PropertyName | undefined, target?: ts.Expression): void {
-      if (!name) return;
-      const keys = ts.isComputedPropertyName(name) ? keysOf(name.expression) : [name.text];
-      for (const key of keys) {
-        const symbol = checker.getPropertyOfType(receiver, key);
-        recordMember(symbol, "read");
-        if (target && symbol) {
-          readAssignmentMembers(target, checker.getTypeOfSymbol(symbol));
-        }
+    function readKey(receiver: PatternReceiver, key: string, target?: DestructuringTarget): void {
+      if (receiver.restStart !== undefined) {
+        // A rest array owns its usual Array properties, but retains its source elements.
+        const index = numericKey(key);
+        if (index === undefined || !Number.isSafeInteger(index) || index < 0) return;
+        key = String(receiver.restStart + index);
       }
+
+      const type = checker.getNonNullableType(receiver.type);
+      const symbol = checker.getPropertyOfType(type, key);
+      recordMember(symbol, "read");
+      const pattern = target && asPattern(target);
+      if (!pattern) return;
+      const value = symbol ? checker.getTypeOfSymbol(symbol)
+        : indexedValue(type, key) ?? (numericKey(key) === undefined ? undefined : receiver.arrayElement);
+      if (value) readPattern(pattern, { type: value });
     }
 
-    function readAssignmentMembers(pattern: ts.Expression, type: ts.Type): void {
-      const receiver = checker.getNonNullableType(type);
-      const target = unwrapExpression(pattern);
-      if (ts.isObjectLiteralExpression(target)) {
-        for (const property of target.properties) {
+    function readNamedMember(
+      receiver: PatternReceiver,
+      name: ts.PropertyName | undefined,
+      target?: DestructuringTarget,
+    ): void {
+      if (!name) return;
+      const keys = ts.isComputedPropertyName(name) ? keysOf(name.expression) : [name.text];
+      for (const key of keys) readKey(receiver, key, target);
+    }
+
+    function readPattern(pattern: DestructuringPattern, receiver: PatternReceiver): void {
+      if (ts.isObjectBindingPattern(pattern)) {
+        for (const element of pattern.elements) {
+          if (element.dotDotDotToken) continue;
+          const name = element.propertyName ?? (ts.isIdentifier(element.name) ? element.name : undefined);
+          readNamedMember(receiver, name, element.name);
+        }
+      } else if (ts.isObjectLiteralExpression(pattern)) {
+        for (const property of pattern.properties) {
           if (ts.isPropertyAssignment(property)) readNamedMember(receiver, property.name, property.initializer);
           if (ts.isShorthandPropertyAssignment(property)) readNamedMember(receiver, property.name);
         }
-      } else if (ts.isArrayLiteralExpression(target)) {
-        for (const [index, element] of target.elements.entries()) {
-          // Array rest creates a new array. Its members do not come from the source type.
-          if (ts.isOmittedExpression(element) || ts.isSpreadElement(element)) continue;
-          const slot = checker.getPropertyOfType(receiver, String(index));
-          const memberType = slot ? checker.getTypeOfSymbol(slot)
-            : checker.getIndexTypeOfType(receiver, ts.IndexKind.Number);
-          if (memberType) readAssignmentMembers(element, memberType);
+      } else {
+        for (const [index, element] of pattern.elements.entries()) {
+          if (ts.isOmittedExpression(element)) continue;
+          const binding = ts.isBindingElement(element);
+          const spread = ts.isSpreadElement(element);
+          const target = binding ? element.name : spread ? element.expression : element;
+          if (spread || (binding && element.dotDotDotToken)) {
+            const restPattern = asPattern(target);
+            const restStart = (receiver.restStart ?? 0) + index;
+            if (restPattern) readPattern(restPattern, { ...receiver, restStart });
+          } else {
+            readKey(receiver, String(index), target);
+          }
         }
-      } else if (ts.isBinaryExpression(target) && target.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
-        readAssignmentMembers(target.left, receiver);
       }
     }
 
@@ -173,26 +278,31 @@ export function upwardCallees(
         visitMember(node);
         return;
       }
-      if (members.size && ts.isObjectBindingPattern(node)) {
-        const receiver = checker.getTypeAtLocation(node);
-        for (const element of node.elements) {
-          if (element.dotDotDotToken) continue;
-          const name = element.propertyName ?? (ts.isIdentifier(element.name) ? element.name : undefined);
-          readNamedMember(receiver, name);
+      if (members.size && ts.isVariableDeclaration(node)) {
+        const pattern = asPattern(node.name);
+        if (pattern) {
+          const arrayElement = annotatedArrayElement(node.type) ??
+            (node.initializer && sourceArrayElement(node.initializer));
+          readPattern(pattern, { type: checker.getTypeAtLocation(pattern), arrayElement });
         }
       }
       if (members.size && ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
-        const target = unwrapExpression(node.left);
-        if (ts.isObjectLiteralExpression(target) || ts.isArrayLiteralExpression(target)) {
-          readAssignmentMembers(target, checker.getTypeAtLocation(node.right));
+        const pattern = asPattern(node.left);
+        if (pattern) {
+          readPattern(pattern, {
+            type: checker.getTypeAtLocation(node.right), arrayElement: sourceArrayElement(node.right),
+          });
         }
       }
       // For-of can supply a class instance as an element. For-in only supplies string keys.
-      if (members.size && ts.isForOfStatement(node) && !ts.isVariableDeclarationList(node.initializer)) {
-        const target = unwrapExpression(node.initializer);
-        if (ts.isObjectLiteralExpression(target) || ts.isArrayLiteralExpression(target)) {
-          const element = checker.getIndexTypeOfType(checker.getTypeAtLocation(node.expression), ts.IndexKind.Number);
-          if (element) readAssignmentMembers(target, element);
+      if (members.size && ts.isForOfStatement(node)) {
+        const target = ts.isVariableDeclarationList(node.initializer)
+          ? node.initializer.declarations[0]?.name : node.initializer;
+        const pattern = target && asPattern(target);
+        if (pattern) {
+          const element = sourceArrayElement(node.expression);
+          if (element) readPattern(pattern, { type: element });
+          else forEachElement(checker.getTypeAtLocation(node.expression), type => readPattern(pattern, { type }));
         }
       }
       if (ts.isIdentifier(node) || ts.isPrivateIdentifier(node)) {

@@ -128,3 +128,41 @@ it("analyzes array rest and for-in destructuring assignments alongside class uni
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("fails the threshold for indexed, rest, and iterated member reads", async () => {
+  const root = await mkdtemp(join(tmpdir(), "crapload-core-test-"));
+  const names = ["indexed", "rest", "offsetRest", "iterated", "arrayRest", "arrayLoop"];
+  try {
+    await writeFile(join(root, "fixture.ts"), `class Box { get value() { return 1; } }
+    function indexed(xs: { [key: string]: Box }) {
+      let value; ({ first: {value} } = xs); return value;
+    }
+    function rest(xs: [Box]) {
+      let value; [...[{value}]] = xs; return value;
+    }
+    function offsetRest(xs: [string, Box]) {
+      let value; [, ...[{value}]] = xs; return value;
+    }
+    function iterated(xs: [Box]) {
+      let value; for ({value} of xs) {} return value;
+    }
+    function arrayRest(xs: ReadonlyArray<Box>) {
+      let value; [...[{value}]] = xs; return value;
+    }
+    function arrayLoop(xs: readonly Box[]) {
+      let value; for ({value} of xs) {} return value;
+    }`);
+    const report = await analyzeProject({ root, thresholds: { maxComplexity: 1.5 } });
+    expect(report.summary.passed).toBe(false);
+    for (const name of names) {
+      expect(report.results.find((unit) => unit.name === name)).toMatchObject({
+        upward: [{ name: "Box.value", line: 1 }], score: 2.0725,
+      });
+    }
+    expect(report.violations).toEqual(names.map((name) => ({
+      id: `fixture.ts::${name}`, reason: "exceeds-max-complexity", score: 2.0725, limit: 1.5,
+    })));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
