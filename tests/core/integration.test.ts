@@ -252,3 +252,50 @@ it("uses flow narrowing, instantiated types, and defaults inside untyped pattern
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("preserves generic array properties through aliases, unions, and member expressions", async () => {
+  const root = await mkdtemp(join(tmpdir(), "crapload-core-test-"));
+  const names = ["bound", "joined", "aliased", "aliasedArgument", "arrayAlias", "forwarded", "forwardedBound"];
+  try {
+    await writeFile(join(root, "fixture.ts"), `class Box { get value() { return 1; } }
+    class Plain { value = 0; }
+    interface Holder<T> { items: T }
+    interface Batch<T> { items: T[] }
+    type BoxBatch = Batch<readonly Box[]>;
+    type Wrapped<T> = Holder<readonly T[]>;
+    type Rows<T> = readonly T[];
+    function bound(xs: Holder<Box[]>) {
+      let value; ({items: [{value}]} = xs); return value;
+    }
+    function joined(xs: Batch<readonly Box[]> | {unrelated: true; items: readonly Plain[][]}) {
+      let value; ({items: [[{value}]]} = xs); return value;
+    }
+    function aliased(xs: BoxBatch) {
+      let value; ({items: [[{value}]]} = xs); return value;
+    }
+    function aliasedArgument(xs: Wrapped<Box>) {
+      let value; ({items: [{value}]} = xs); return value;
+    }
+    function arrayAlias(xs: Holder<Rows<Box>>) {
+      let value; ({items: [{value}]} = xs); return value;
+    }
+    function forwarded(xs: Batch<Box>) {
+      let value; ([{value}] = xs.items); return value;
+    }
+    function forwardedBound(xs: Holder<Box[]>) {
+      let value; ([{value}] = xs.items); return value;
+    }`);
+    const report = await analyzeProject({ root, thresholds: { maxComplexity: 1.5 } });
+    for (const name of names) {
+      expect(report.results.find((unit) => unit.name === name)).toMatchObject({
+        upward: [{ name: "Box.value", line: 1 }], score: 2.0725,
+      });
+    }
+    expect(report.summary.passed).toBe(false);
+    expect(report.violations).toEqual(names.map((name) => ({
+      id: `fixture.ts::${name}`, reason: "exceeds-max-complexity", score: 2.0725, limit: 1.5,
+    })));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
