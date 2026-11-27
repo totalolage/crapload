@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { highlightTypeScriptToHtml } from "../../src/calibrate/highlight.js";
+import { highlightClassMemberToHtml, highlightTypeScriptToHtml } from "../../src/calibrate/highlight.js";
 
 const decoded: Record<string, string> = {
   "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&#13;": "\r",
@@ -59,12 +59,33 @@ describe("highlightTypeScriptToHtml", () => {
     expect(html).toContain('<span class="tok-type">Result</span>');
   });
 
+  it("uses member context when an extracted property can also parse as a labeled statement", () => {
+    const source = "onReady: Handler = () => true;";
+    const html = highlightClassMemberToHtml(source);
+    expect(textOf(html)).toBe(source);
+    expect(html).toContain('<span class="tok-type">Handler</span>');
+    expect(highlightTypeScriptToHtml(source)).toContain('<span class="tok-identifier">Handler</span>');
+  });
+
   it("highlights value expressions in heritage clauses as identifiers", () => {
     const source = "class Box extends mixin(values.Base, option) implements types.Widget {}";
     const html = highlightTypeScriptToHtml(source);
     expect(textOf(html)).toBe(source);
     expect(html).toContain('<span class="tok-identifier">option</span>');
     expect(html).toContain('<span class="tok-type">Widget</span>');
+  });
+
+  it("distinguishes import types from type queries and generic value expressions", () => {
+    const source = [
+      'type Shape = import("./schema").ImportedShape;',
+      'type FactoryType = typeof import("./schema").createShape;',
+      'const configure = configureShape<Shape>;',
+    ].join("\n");
+    const html = highlightTypeScriptToHtml(source);
+    expect(textOf(html)).toBe(source);
+    expect(html).toContain('<span class="tok-type">ImportedShape</span>');
+    expect(html).toContain('<span class="tok-identifier">createShape</span>');
+    expect(html).toContain('<span class="tok-identifier">configureShape</span>');
   });
 
   it("recognizes JSX tag names and leaves literal JSX text alone", () => {
@@ -83,6 +104,7 @@ describe("highlightTypeScriptToHtml", () => {
   it.each([
     ["empty", ""],
     ["trivia only", "\t/** one */\r\n// two\r\n\u00a0"],
+    ["literal null", "const text = 'a\0b';"],
     ["incomplete syntax", "function broken(???\r\n   // EOF"],
     ["malformed type", "const x: A B = 1;"],
     ["markup and entity spellings", '\ufeff\r\nconst π = "<img src=x> &lt; &amp; &#13; \'";\r\n// </span></script>\r'],

@@ -77,7 +77,9 @@ export function spearmanCorrelation(xs: readonly number[], ys: readonly number[]
 }
 
 export function calibrationRoundId(sample: CalibrateSampleFile): string {
-  const identity = JSON.stringify([sample.seed, sample.items.map(({ id }) => id)]);
+  const identity = JSON.stringify([sample.seed, sample.items.map(({ id, line, endLine, statements }) => (
+    [id, line, endLine, statements.map(({ text }) => text)]
+  ))]);
   return createHash("sha256").update(identity).digest("hex").slice(0, 24);
 }
 
@@ -212,13 +214,18 @@ export function analyzeCalibrationData(
   const rounds = roundsData.map((data) => {
     const { observations, agreement } = resolveRound(data);
     const rows = observations.map(({ unit, values }) => ({ unit, rating: mean(values) }));
-    for (const observation of observations) {
-      const key = JSON.stringify([data.sampleData.root, observation.unit.id]);
+    for (const { unit, values } of observations) {
+      const { id, line, endLine, lines, score, rawComplexity, cyclomatic, bucket, sources, statements } = unit;
+      // Pool ratings only when both entries describe the same scoring snapshot.
+      const key = JSON.stringify([
+        data.sampleData.root, id, line, endLine, lines, score, rawComplexity, cyclomatic, bucket,
+        components.map((component) => sources[component]), statements.map(({ text }) => text),
+      ]);
       const prior = combined.get(key);
       if (prior === undefined) {
-        combined.set(key, { unit: observation.unit, values: [...observation.values] });
+        combined.set(key, { unit, values: [...values] });
       } else {
-        for (const value of observation.values) prior.values.push(value);
+        for (const value of values) prior.values.push(value);
       }
     }
     return { sample: data.sample, correlations: correlations(rows, compareMaps), agreement };
@@ -330,7 +337,7 @@ async function readRatings(path: string): Promise<CalibrateRatingsFile> {
   return { schemaVersion: 1, rater: value.rater || path, ratings };
 }
 
-async function readComparison(path: string): Promise<Map<string, number>> {
+export async function readCalibrationComparison(path: string): Promise<Map<string, number>> {
   const value = await readJson(path);
   if (!isObject(value) || value.schemaVersion !== 1 || !Array.isArray(value.results)) {
     throw new Error(`Invalid calibration comparison report: ${path}`);
@@ -359,7 +366,7 @@ export async function runCalibrateAnalyze(options: CalibrateAnalyzeOptions): Pro
   })));
   const comparePaths = new Set(options.compare);
   const comparisons = await Promise.all(Array.from(comparePaths, async (path) => (
-    [path, await readComparison(path)] as const
+    [path, await readCalibrationComparison(path)] as const
   )));
   return analyzeCalibrationData(rounds, new Map(comparisons), options.top);
 }

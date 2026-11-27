@@ -70,7 +70,9 @@ function nameClassForChild(parent: ts.Node, child: ts.Node): NameClass | undefin
     if (child === parent.tagName) return "jsx-tag";
   }
   if (ts.isTypeReferenceNode(parent) && child === parent.typeName) return "type";
-  if (ts.isExpressionWithTypeArguments(parent) && child === parent.expression && isDottedName(child)) return "type";
+  if (ts.isImportTypeNode(parent) && !parent.isTypeOf && child === parent.qualifier) return "type";
+  if (ts.isExpressionWithTypeArguments(parent) && ts.isHeritageClause(parent.parent) &&
+    child === parent.expression && isDottedName(child)) return "type";
   if ((ts.isTypeParameterDeclaration(parent) || ts.isInterfaceDeclaration(parent) ||
     ts.isTypeAliasDeclaration(parent) || ts.isClassLike(parent) || ts.isEnumDeclaration(parent)) &&
     child === parent.name) return "type";
@@ -82,10 +84,10 @@ function hasParseError(node: ts.Node): boolean {
     ts.forEachChild(node, (child) => hasParseError(child) ? true : undefined) === true;
 }
 
-function parseSnippet(source: string, isTsx: boolean) {
+function parseSnippet(source: string, isTsx: boolean, isClassMember: boolean) {
   const fileName = isTsx ? "snippet.tsx" : "snippet.ts";
   const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true);
-  if (hasParseError(file)) {
+  if (isClassMember || hasParseError(file)) {
     // Samplers can extract a method or property that needs a class context to parse.
     const prefix = "class Snippet {\n";
     const wrapped = ts.createSourceFile(fileName, `${prefix}${source}\n}`, ts.ScriptTarget.Latest, true);
@@ -102,7 +104,15 @@ function parseSnippet(source: string, isTsx: boolean) {
 }
 
 export function highlightTypeScriptToHtml(source: string, isTsx = false): string {
-  const { file, root, offset } = parseSnippet(source, isTsx);
+  return highlightSnippet(source, isTsx, false);
+}
+
+export function highlightClassMemberToHtml(source: string, isTsx = false): string {
+  return highlightSnippet(source, isTsx, true);
+}
+
+function highlightSnippet(source: string, isTsx: boolean, isClassMember: boolean): string {
+  const { file, root, offset } = parseSnippet(source, isTsx, isClassMember);
   const scanner = ts.createScanner(ts.ScriptTarget.Latest, false, file.languageVariant);
   const chunks: string[] = [];
   let cursor = 0;

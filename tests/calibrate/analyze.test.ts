@@ -134,12 +134,29 @@ describe("calibration analysis", () => {
     ]);
   });
 
+  it("keeps different scoring snapshots of the same unit separate across rounds", () => {
+    const revised = { ...a, score: 40 };
+    const rounds = [
+      { sample: "original.json", sampleData: makeSample([a]), ratings: [rate("Alex", [[a.id, 1]])] },
+      { sample: "revised.json", sampleData: makeSample([revised]), ratings: [rate("Bea", [[a.id, 5]])] },
+    ];
+    for (const order of [rounds, [...rounds].reverse()]) {
+      const result = analyzeCalibrationData(order);
+      expect(result.correlations.score).toBe(1);
+      expect(result.buckets).toEqual([
+        { bucket: "lower", count: 2, meanRating: 3, meanScore: 25, meanRankGap: 0 },
+      ]);
+    }
+  });
+
   it("rejects ratings from another round and duplicate aliases", () => {
     const sample = makeSample([a, b]);
     const data = { sample: "first.json", sampleData: sample };
     const otherRoundId = calibrationRoundId(makeSample([a, b], 11));
     const thisRoundId = calibrationRoundId(sample);
-    expect(thisRoundId).toBe("602f95722a1c73a6ec9c5ccc");
+    expect(thisRoundId).toMatch(/^[\da-f]{24}$/);
+    const shifted = { ...a, line: a.line + 1, endLine: a.endLine + 1 };
+    expect(calibrationRoundId(makeSample([shifted, b]))).not.toBe(thisRoundId);
     expect(calibrationRoundId(makeSample([b, a]))).not.toBe(thisRoundId);
     expect(() => analyzeCalibrationData([{
       ...data, ratings: [rate("Alex", [[`item-${otherRoundId}-1`, 3]])],
