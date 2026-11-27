@@ -255,12 +255,20 @@ it("uses flow narrowing, instantiated types, and defaults inside untyped pattern
 
 it("preserves generic array properties through aliases, unions, and member expressions", async () => {
   const root = await mkdtemp(join(tmpdir(), "crapload-core-test-"));
-  const names = ["bound", "joined", "aliased", "aliasedArgument", "arrayAlias", "forwarded", "forwardedBound"];
+  const names = [
+    "bound", "joined", "aliased", "aliasedArgument", "arrayAlias", "forwarded", "forwardedBound",
+    "structuralAlias", "defaulted", "inherited", "inheritedGeneric", "identityAlias", "constrained",
+  ];
   try {
     await writeFile(join(root, "fixture.ts"), `class Box { get value() { return 1; } }
     class Plain { value = 0; }
-    interface Holder<T> { items: T }
+    interface Holder<T = Box[]> { items: T }
     interface Batch<T> { items: T[] }
+    type AliasHolder<T> = {items: T};
+    interface Derived extends Holder<Box[]> {}
+    interface DerivedGeneric<T> extends Holder<ReadonlyArray<T>> {}
+    type Identity<T> = T;
+    type IdentityHolder<T> = Identity<Holder<T>>;
     type BoxBatch = Batch<readonly Box[]>;
     type Wrapped<T> = Holder<readonly T[]>;
     type Rows<T> = readonly T[];
@@ -283,6 +291,24 @@ it("preserves generic array properties through aliases, unions, and member expre
       let value; ([{value}] = xs.items); return value;
     }
     function forwardedBound(xs: Holder<Box[]>) {
+      let value; ([{value}] = xs.items); return value;
+    }
+    function structuralAlias(xs: AliasHolder<Box[]>) {
+      let value; ([{value}] = xs.items); return value;
+    }
+    function defaulted(xs: Holder) {
+      let value; ([{value}] = xs.items); return value;
+    }
+    function inherited(xs: Derived) {
+      let value; ([{value}] = xs.items); return value;
+    }
+    function inheritedGeneric(xs: DerivedGeneric<Box>) {
+      let value; ([{value}] = xs.items); return value;
+    }
+    function identityAlias(xs: IdentityHolder<Box[]>) {
+      let value; ([{value}] = xs.items); return value;
+    }
+    function constrained<T extends Holder<Box[]>>(xs: T) {
       let value; ([{value}] = xs.items); return value;
     }`);
     const report = await analyzeProject({ root, thresholds: { maxComplexity: 1.5 } });

@@ -157,7 +157,9 @@ export function upwardCallees(
         if (!declarations?.length && (type.typeName.text === "Array" || type.typeName.text === "ReadonlyArray") &&
             type.typeArguments?.length === 1) return [annotatedReceiver(type.typeArguments[0], bindings)];
         for (const declaration of declarations ?? []) {
-          if (ts.isTypeAliasDeclaration(declaration)) return collect(declaration.type, aliasBindings(declaration, type, bindings));
+          if (ts.isTypeAliasDeclaration(declaration)) {
+            return collect(declaration.type, bindTypeParameters(declaration.typeParameters, type.typeArguments, bindings));
+          }
           if (ts.isTypeParameterDeclaration(declaration)) return collect(declaration.constraint, bindings);
         }
       }
@@ -190,70 +192,94 @@ export function upwardCallees(
     return checker.isTypeAssignableTo(declared, flow) || checker.isTypeAssignableTo(flow, declared);
   }
 
-  function aliasBindings(
-    declaration: ts.TypeAliasDeclaration,
-    reference: ts.TypeReferenceNode,
+  function bindTypeParameters(
+    parameters: readonly ts.TypeParameterDeclaration[] | undefined,
+    argumentsOfType: readonly ts.TypeNode[] | undefined,
     bindings: TypeBindings | undefined,
   ): TypeBindings | undefined {
-    if (!declaration.typeParameters?.length) return bindings;
+    if (!parameters?.length) return bindings;
     const mapped = new Map(bindings);
-    for (const [index, parameter] of declaration.typeParameters.entries()) {
+    for (const [index, parameter] of parameters.entries()) {
       const symbol = checker.getSymbolAtLocation(parameter.name);
       if (!symbol) continue;
-      const argument = reference.typeArguments?.[index];
+      const argument = argumentsOfType?.[index];
       if (argument) mapped.set(symbol, annotatedReceiver(argument, bindings));
       else if (parameter.default) mapped.set(symbol, annotatedReceiver(parameter.default, new Map(mapped)));
     }
     return mapped;
   }
 
-  function matchingReferences(receiver: PatternReceiver, symbol: ts.Symbol, flow: ts.Type): PatternReceiver[] {
-    const matches: PatternReceiver[] = [];
-    const visiting = new Set<ts.TypeNode>();
+  function annotationScopes(receiver: PatternReceiver, flow: ts.Type): (TypeBindings | undefined)[] {
+    const scopes: (TypeBindings | undefined)[] = [];
+    const visiting = new Set<ts.Symbol>();
+
     function collect(annotation: ts.TypeNode | undefined, bindings: TypeBindings | undefined): void {
-      if (!annotation || visiting.has(annotation)) return;
-      visiting.add(annotation);
-      if (ts.isParenthesizedTypeNode(annotation)) {
+      if (!annotation) {
+        scopes.push(bindings);
+      } else if (ts.isParenthesizedTypeNode(annotation) || ts.isOptionalTypeNode(annotation)) {
         collect(annotation.type, bindings);
       } else if (ts.isUnionTypeNode(annotation) || ts.isIntersectionTypeNode(annotation)) {
         for (const part of annotation.types) {
           if (matchesFlow(part, flow)) collect(part, bindings);
         }
       } else if (ts.isTypeReferenceNode(annotation)) {
-        const name = checker.getSymbolAtLocation(annotation.typeName);
-        if (name === symbol) matches.push({ type: flow, annotation, bindings });
-        else {
-          for (const declaration of name?.declarations ?? []) {
-            if (!ts.isTypeAliasDeclaration(declaration)) continue;
-            collect(declaration.type, aliasBindings(declaration, annotation, bindings));
+        collectReference(checker.getSymbolAtLocation(annotation.typeName), annotation.typeArguments, bindings);
+      } else {
+        scopes.push(bindings);
+      }
+    }
+
+    function collectReference(
+      symbol: ts.Symbol | undefined,
+      argumentsOfType: readonly ts.TypeNode[] | undefined,
+      bindings: TypeBindings | undefined,
+    ): void {
+      if (!symbol || visiting.has(symbol)) return;
+      visiting.add(symbol);
+      const bound = bindings?.get(symbol);
+      if (bound?.annotation) {
+        collect(bound.annotation, bound.bindings);
+      } else {
+        for (const declaration of symbol.declarations ?? []) {
+          if (ts.isTypeAliasDeclaration(declaration)) {
+            collect(declaration.type, bindTypeParameters(declaration.typeParameters, argumentsOfType, bindings));
+          } else if (ts.isTypeParameterDeclaration(declaration)) {
+            collect(declaration.constraint, bindings);
+          } else if (ts.isInterfaceDeclaration(declaration) || ts.isClassDeclaration(declaration)) {
+            const scope = bindTypeParameters(declaration.typeParameters, argumentsOfType, bindings);
+            scopes.push(scope);
+            for (const heritage of declaration.heritageClauses ?? []) {
+              if (heritage.token !== ts.SyntaxKind.ExtendsKeyword) continue;
+              for (const base of heritage.types) {
+                const name = ts.isPropertyAccessExpression(base.expression) ? base.expression.name : base.expression;
+                collectReference(checker.getSymbolAtLocation(name), base.typeArguments, scope);
+              }
+            }
           }
         }
       }
-      visiting.delete(annotation);
+      visiting.delete(symbol);
     }
+
     collect(receiver.annotation, receiver.bindings);
-    return matches;
+    return scopes.length ? scopes : [receiver.bindings];
   }
 
   function bindingsFor(type: ts.Type, receiver: PatternReceiver): readonly (TypeBindings | undefined)[] {
+    const scopes = annotationScopes(receiver, type);
     if (!(type.flags & ts.TypeFlags.Object) || !((type as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference)) {
-      return [receiver.bindings];
+      return scopes;
     }
     const reference = type as ts.TypeReference;
     const parameters = reference.target.typeParameters;
-    if (!parameters?.length) return [receiver.bindings];
+    if (!parameters?.length) return scopes;
     const argumentsOfType = checker.getTypeArguments(reference);
-    const matches = matchingReferences(receiver, reference.target.symbol, type);
-    const contexts: PatternReceiver[] = matches.length ? matches : [{ type, bindings: receiver.bindings }];
-    return contexts.map(({ annotation, bindings }) => {
-      const declaredArguments = annotation && ts.isTypeReferenceNode(annotation) ? annotation.typeArguments : undefined;
+    return scopes.map((bindings) => {
       const added = new Map(bindings);
       for (const [index, parameter] of parameters.entries()) {
         const argument = argumentsOfType[index];
         if (!argument) continue;
-        const declared = declaredArguments?.[index];
-        const resolved = declared && annotatedReceiver(declared, bindings);
-        added.set(parameter.symbol, { ...resolved, type: argument });
+        added.set(parameter.symbol, { ...bindings?.get(parameter.symbol), type: argument });
       }
       return added;
     });
@@ -268,6 +294,23 @@ export function upwardCallees(
     return { type: checker.getTypeFromTypeNode(annotation), annotation, bindings };
   }
 
+  function declaringScopes(
+    scopes: readonly (TypeBindings | undefined)[],
+    declaration: ts.Declaration | undefined,
+  ): readonly (TypeBindings | undefined)[] {
+    for (let owner = declaration?.parent; owner; owner = owner.parent) {
+      if (!ts.isClassDeclaration(owner) && !ts.isInterfaceDeclaration(owner) && !ts.isTypeAliasDeclaration(owner)) {
+        continue;
+      }
+      if (!owner.typeParameters?.length) break;
+      const parameters = owner.typeParameters.map(({ name }) => checker.getSymbolAtLocation(name));
+      const bound = scopes.filter(scope => parameters.every(symbol => symbol && scope?.has(symbol)));
+      if (bound.length) return bound;
+      break;
+    }
+    return scopes;
+  }
+
   function propertyReceivers(owner: PatternReceiver, key: string): { symbol?: ts.Symbol; receiver: PatternReceiver }[] {
     const result: { symbol?: ts.Symbol; receiver: PatternReceiver }[] = [];
     const type = checker.getNonNullableType(owner.type);
@@ -277,13 +320,13 @@ export function upwardCallees(
       if (symbol) {
         const propertyType = checker.getTypeOfSymbol(symbol);
         const annotation = declaredType(symbol);
-        for (const scope of bindings) {
+        for (const scope of declaringScopes(bindings, symbol.valueDeclaration)) {
           const declared = annotation ? annotatedReceiver(annotation, scope) : { bindings: scope };
           result.push({ symbol, receiver: { ...declared, type: propertyType } });
         }
       } else {
         for (const index of applicableIndexes(constituent, key)) {
-          for (const scope of bindings) {
+          for (const scope of declaringScopes(bindings, index.declaration)) {
             const annotation = index.declaration?.type;
             const declared = annotation ? annotatedReceiver(annotation, scope) : { bindings: scope };
             result.push({ receiver: { ...declared, type: index.type } });
