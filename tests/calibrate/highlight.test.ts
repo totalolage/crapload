@@ -51,6 +51,22 @@ describe("highlightTypeScriptToHtml", () => {
     expect(html).toContain('<span class="tok-string">}`</span>');
   });
 
+  it("recovers the class context for extracted function-valued properties", () => {
+    const source = "private readonly stop: (value: Box) => Result = (value) => value.stop();";
+    const html = highlightTypeScriptToHtml(source);
+    expect(textOf(html)).toBe(source);
+    expect(html).toContain('<span class="tok-type">Box</span>');
+    expect(html).toContain('<span class="tok-type">Result</span>');
+  });
+
+  it("highlights value expressions in heritage clauses as identifiers", () => {
+    const source = "class Box extends mixin(values.Base, option) implements types.Widget {}";
+    const html = highlightTypeScriptToHtml(source);
+    expect(textOf(html)).toBe(source);
+    expect(html).toContain('<span class="tok-identifier">option</span>');
+    expect(html).toContain('<span class="tok-type">Widget</span>');
+  });
+
   it("recognizes JSX tag names and leaves literal JSX text alone", () => {
     const source = `return <><UI.Button title="a &amp; b">  /* text */ {1}</UI.Button><svg:path /></>;`;
     const html = highlightTypeScriptToHtml(source, true);
@@ -68,6 +84,7 @@ describe("highlightTypeScriptToHtml", () => {
     ["empty", ""],
     ["trivia only", "\t/** one */\r\n// two\r\n\u00a0"],
     ["incomplete syntax", "function broken(???\r\n   // EOF"],
+    ["malformed type", "const x: A B = 1;"],
     ["markup and entity spellings", '\ufeff\r\nconst π = "<img src=x> &lt; &amp; &#13; \'";\r\n// </span></script>\r'],
   ])("round-trips %s without emitting source markup", (_, source) => {
     const html = highlightTypeScriptToHtml(source);

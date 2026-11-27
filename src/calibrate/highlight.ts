@@ -61,30 +61,39 @@ function tokenClass(kind: ts.SyntaxKind, nameClass?: NameClass): TokenClass | un
   }
 }
 
+function isDottedName(node: ts.Node): boolean {
+  return ts.isIdentifier(node) || (ts.isPropertyAccessExpression(node) && isDottedName(node.expression));
+}
+
 function nameClassForChild(parent: ts.Node, child: ts.Node): NameClass | undefined {
   if (ts.isJsxOpeningElement(parent) || ts.isJsxSelfClosingElement(parent) || ts.isJsxClosingElement(parent)) {
     if (child === parent.tagName) return "jsx-tag";
   }
   if (ts.isTypeReferenceNode(parent) && child === parent.typeName) return "type";
-  if (ts.isExpressionWithTypeArguments(parent) && child === parent.expression) return "type";
+  if (ts.isExpressionWithTypeArguments(parent) && child === parent.expression && isDottedName(child)) return "type";
   if ((ts.isTypeParameterDeclaration(parent) || ts.isInterfaceDeclaration(parent) ||
     ts.isTypeAliasDeclaration(parent) || ts.isClassLike(parent) || ts.isEnumDeclaration(parent)) &&
     child === parent.name) return "type";
   return undefined;
 }
 
+function hasParseError(node: ts.Node): boolean {
+  return (node.flags & ts.NodeFlags.ThisNodeHasError) !== 0 ||
+    ts.forEachChild(node, (child) => hasParseError(child) ? true : undefined) === true;
+}
+
 function parseSnippet(source: string, isTsx: boolean) {
   const fileName = isTsx ? "snippet.tsx" : "snippet.ts";
   const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true);
-  if (file.statements.some(ts.isBlock)) {
-    // A standalone method often parses as a call followed by a separate block.
+  if (hasParseError(file)) {
+    // Samplers can extract a method or property that needs a class context to parse.
     const prefix = "class Snippet {\n";
     const wrapped = ts.createSourceFile(fileName, `${prefix}${source}\n}`, ts.ScriptTarget.Latest, true);
     const [declaration] = wrapped.statements;
-    if (wrapped.statements.length === 1 && ts.isClassDeclaration(declaration) && declaration.members.length === 1) {
+    if (wrapped.statements.length === 1 && ts.isClassDeclaration(declaration) &&
+      declaration.members.length === 1 && !hasParseError(wrapped)) {
       const [member] = declaration.members;
-      if ((ts.isMethodDeclaration(member) || ts.isAccessor(member) || ts.isConstructorDeclaration(member)) &&
-        member.body && member.end <= prefix.length + source.length) {
+      if (member.end <= prefix.length + source.length) {
         return { file: wrapped, root: member, offset: prefix.length };
       }
     }
@@ -103,13 +112,14 @@ export function highlightTypeScriptToHtml(source: string, isTsx = false): string
     chunks.push(style ? `<span class="tok-${style}">${text}</span>` : text);
   }
 
-  function emitGap(end: number): void {
+  function emitGap(end: number, nameClass?: NameClass): void {
     if (cursor >= end) return;
     // The AST leaves out trivia and can leave gaps when recovering from syntax errors.
     scanner.setText(source, cursor, end - cursor);
     for (let kind = scanner.scan(); kind !== ts.SyntaxKind.EndOfFileToken; kind = scanner.scan()) {
       const tokenEnd = Math.min(scanner.getTextPos(), end);
-      emit(cursor, tokenEnd, tokenClass(kind));
+      if (tokenEnd <= cursor) break;
+      emit(cursor, tokenEnd, tokenClass(kind, nameClass));
       cursor = tokenEnd;
       if (cursor === end) return;
     }
@@ -119,16 +129,15 @@ export function highlightTypeScriptToHtml(source: string, isTsx = false): string
 
   function visit(node: ts.Node, nameClass?: NameClass): void {
     if (ts.isJSDoc(node)) return;
-    const children = node.getChildren(file);
-    if (children.length > 0) {
-      for (const child of children) visit(child, nameClass ?? nameClassForChild(node, child));
+    if (node.kind > ts.SyntaxKind.LastToken) {
+      ts.forEachChild(node, (child) => visit(child, nameClass ?? nameClassForChild(node, child)));
       return;
     }
     // JSX text may start with whitespace or comment-like text that is literal content.
     const start = (ts.isJsxText(node) ? node.pos : node.getStart(file)) - offset;
     const end = node.end - offset;
     if (start >= end || end <= cursor) return;
-    emitGap(start);
+    emitGap(start, nameClass === "jsx-tag" ? nameClass : undefined);
     const style = ts.isTypeNode(node) ? "type" : tokenClass(node.kind, nameClass);
     emit(cursor, end, style);
     cursor = end;
@@ -137,9 +146,10 @@ export function highlightTypeScriptToHtml(source: string, isTsx = false): string
   visit(root);
   emitGap(source.length);
   const html = chunks.join("");
-  const restored = html
-    .replace(/<span class="tok-[a-z-]+">|<\/span>/g, "")
-    .replace(/&(amp|lt|gt|quot|#39|#13);/g, (entity) => decodedEntities.get(entity) ?? entity);
+  const restored = html.replace(/<span class="tok-[a-z-]+">|<\/span>|&(?:amp|lt|gt|quot|#39|#13);|[<&]/g, (part) => {
+    assert(part.length > 1, "Highlighted source contains unescaped HTML");
+    return decodedEntities.get(part) ?? "";
+  });
   assert(restored === source, "Highlighted text must match its source exactly");
   return html;
 }
