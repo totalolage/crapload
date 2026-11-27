@@ -68,6 +68,15 @@ describe("coverage inputs", () => {
     expect(normalizeCoveragePath("/ci/other/missing.ts", "C:\\repo")).toBe("/ci/other/missing.ts");
   });
 
+  it("matches Windows UNC source paths case-insensitively", () => {
+    const data = parseLcov(
+      "SF:\\\\SERVER\\Share\\Repo\\src\\a.ts\nDA:1,0\nend_of_record\n",
+      "\\\\server\\share\\repo",
+    );
+    expect(data.get("src/a.ts")).toEqual({ lines: [{ line: 1, hits: 0 }] });
+    expect(computeUnitCoverage(data.get("src/a.ts"), [{ start: 0, end: 12, startLine: 1, endLine: 1 }])).toBe(0);
+  });
+
   it("identifies format by contents before using an extension hint", () => {
     expect(detectCoverageFormat("\uFEFF  {}", "wrong.info")).toBe("istanbul");
     expect(detectCoverageFormat("TN:test\r\nSF:src/file.ts\r\n", "wrong.json")).toBe("lcov");

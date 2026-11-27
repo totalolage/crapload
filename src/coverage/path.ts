@@ -1,9 +1,15 @@
 import { statSync } from "node:fs";
 import { posix, resolve, win32 } from "node:path";
 
-const portable = (path: string): string => posix.normalize(path.replaceAll("\\", "/"));
-const isWindowsAbsolute = (path: string): boolean => win32.isAbsolute(path) && !posix.isAbsolute(path);
+const isWindowsAbsolute = (path: string): boolean => /^(?:[a-z]:\/|\/\/[^/]+\/[^/]+)/i.test(path);
 const outsideRoot = (path: string): boolean => path === ".." || path.startsWith("../");
+
+function portable(path: string): string {
+  const slashes = path.replaceAll("\\", "/");
+  return isWindowsAbsolute(slashes)
+    ? win32.normalize(slashes).replaceAll("\\", "/")
+    : posix.normalize(slashes);
+}
 
 function isFile(root: string, path: string): boolean {
   return statSync(resolve(root, path), { throwIfNoEntry: false })?.isFile() ?? false;
@@ -27,10 +33,11 @@ export function normalizeCoveragePath(rawPath: string, root: string): string {
 
   // Coverage from another checkout can carry a path prefix local to that runner.
   // Prefer the longest repository suffix that exists.
-  const parts = path.split("/");
+  const parts = path.split("/").filter(Boolean);
   const dependency = parts.indexOf("node_modules");
   const last = dependency === -1 ? parts.length - 1 : dependency;
-  for (let index = 1; index <= last; index++) {
+  const first = absolute && !windowsPath ? 0 : 1;
+  for (let index = first; index <= last; index++) {
     const suffix = parts.slice(index).join("/");
     if (suffix && isFile(root, suffix)) {
       return suffix;
