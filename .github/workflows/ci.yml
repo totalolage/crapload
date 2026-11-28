@@ -25,6 +25,20 @@ jobs:
       - run: npm test
       - run: node dist/cli.js --version
       - run: test -x dist/cli.js
+      - name: Verify clean tarball pack and install
+        run: |
+          rm -rf dist
+          tmpdir="$(mktemp -d)"
+          tarball="$(npm pack --pack-destination "$tmpdir" | tail -n 1)"
+          mkdir -p "$tmpdir/consumer"
+          (
+            cd "$tmpdir/consumer"
+            npm init -y >/dev/null
+            npm install --no-audit --no-fund "$tmpdir/$tarball"
+            ./node_modules/.bin/crapload --version
+            node --input-type=module -e "import { analyzeProject, loadConfig } from 'crapload'; if (typeof analyzeProject !== 'function' || typeof loadConfig !== 'function') process.exit(1);"
+          )
+          rm -rf "$tmpdir"
 
   bun:
     runs-on: ubuntu-latest
