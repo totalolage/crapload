@@ -1,0 +1,21 @@
+calibrations/2026-12-react-dashboard/README.md
+  s_c228da34e1f573::t_846285140b1a3e 1-35
+calibrations/2026-12-react-dashboard/crapload.config.json
+  s_c228da34e1f573::t_dddbb9bd17a86f 1-37
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "a19a727dfeb0b49042368caefe73b1c49194e1ce",
+  "prompts": {},
+  "sessions": {
+    "s_c228da34e1f573": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7084dba1-3f0b-4d78-bd51-12e3dd4af9dc",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Filip Kalný <filip@kalny.net>"
+    }
+  }
+}
