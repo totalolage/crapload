@@ -1,0 +1,37 @@
+{
+  "include": [
+    "**/*.{ts,tsx,mts,cts}"
+  ],
+  "exclude": [
+    "**/node_modules/**",
+    "**/dist/**",
+    "**/.next/**",
+    "**/generated/**",
+    "**/e2e/**",
+    "**/scripts/**",
+    "**/*.{test,spec,pw,test-utils}.{ts,tsx}",
+    "**/*.d.ts"
+  ],
+  "presets": [],
+  "calibrationFactor": 0.0725,
+  "weights": {
+    "flatOperation": 1.5,
+    "variableDistance": 1,
+    "ordering": 0.1,
+    "conditionSwitch": 3,
+    "conditionNegatedCompound": 4,
+    "conditionNegationInOr": 2,
+    "conditionNegation": 2
+  },
+  "thresholds": {
+    "maxScore": 30,
+    "maxComplexity": 15
+  },
+  "baseline": {
+    "file": "crapload-baseline.json",
+    "tolerance": 0.5
+  },
+  "transparentWrappers": [],
+  "flatChainMethods": [],
+  "ignoredDeclarations": []
+}
