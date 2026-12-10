@@ -7,7 +7,7 @@ export type ScoreUnitInput = Omit<UnitResult, "calibratedComplexity" | "ordering
 
 const CONDITION_OPERATORS = [
   ["and", "&&"], ["or", "||"], ["nullish", "??"], ["not", "!"], ["neq", "!=="],
-] as const satisfies ReadonlyArray<readonly [keyof ConditionCounts, string]>;
+] as const satisfies ReadonlyArray<readonly [Exclude<keyof ConditionCounts, "ternary">, string]>;
 
 const STATEMENT_FIXES = {
   conditions: "Name the parts of the condition or split it into separate checks.",
@@ -43,7 +43,10 @@ function statementCause(statement: StatementMeasure, factor: number): CauseItem 
     const active = CONDITION_OPERATORS.filter(([key]) => statement.counts[key]);
     const count = active.reduce((total, [key]) => total + statement.counts[key], 0);
     const operators = active.map(([key, sign]) => `${statement.counts[key]} ${sign}`).join(", ");
-    facts.push(`condition ${count === 1 ? "uses" : "combines"} ${operators} (+${statement.penalty})`);
+    if (count) facts.push(`condition ${count === 1 ? "uses" : "combines"} ${operators}`);
+    const ternaries = statement.counts.ternary ?? 0;
+    if (ternaries) facts.push(`${ternaries} nested ${ternaries === 1 ? "ternary" : "ternaries"}`);
+    facts.push(`${facts.pop()} (+${statement.penalty})`);
   }
   if (statement.depth) facts.push(`nested ${statement.depth} deep`);
   if (statement.nested) facts.push(`ternary branches add ${statement.nested}`);

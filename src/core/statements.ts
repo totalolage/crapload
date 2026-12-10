@@ -77,6 +77,7 @@ export function measureUnit(input: UnitInput, source: ts.SourceFile, checker: ts
     paths: PathCount,
     controlCost = 0,
     primary?: ScoredFunction,
+    scopes = 0,
   ): PathCount {
     const counts = emptyConditionCounts();
     const callbacks: Callback[] = [];
@@ -100,7 +101,7 @@ export function measureUnit(input: UnitInput, source: ts.SourceFile, checker: ts
     const parts = {
       operations: config.weights.flatOperation * operations,
       conditions: penalty,
-      nesting: base * depth + nested,
+      nesting: base * depth + nested + config.weights.branchScope * scopes * (1 + depth),
       paths: positioned * log2Paths(paths),
     };
     const cost = parts.operations + parts.conditions + parts.nesting + parts.paths;
@@ -212,7 +213,9 @@ export function measureUnit(input: UnitInput, source: ts.SourceFile, checker: ts
   function statement(node: ts.Statement, depth: number, paths: PathCount): PathCount {
     if (ts.isBlock(node)) return sequence(node.statements, depth, paths);
     if (ts.isIfStatement(node)) {
-      const entered = multiplyPaths(paths, add(node, [node.expression], depth, paths, 1));
+      // Each branch body opens a scope. An else-if continues the chain, and its own if counts its branches.
+      const scopes = node.elseStatement && !ts.isIfStatement(node.elseStatement) ? 2 : 1;
+      const entered = multiplyPaths(paths, add(node, [node.expression], depth, paths, 1, undefined, scopes));
       const yes = statement(node.thenStatement, depth + 1, entered);
       const no = node.elseStatement ? statement(node.elseStatement, depth + 1, entered) : entered;
       return addPaths(yes, no);

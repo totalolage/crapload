@@ -8,6 +8,8 @@ export interface ScoringWeights {
   conditionNegatedCompound: number;
   conditionNegationInOr: number;
   conditionNegation: number;
+  nestedTernary: number;
+  branchScope: number;
 }
 
 export interface Thresholds {
@@ -70,6 +72,7 @@ export interface ConditionCounts {
   nullish: number;
   not: number;
   neq: number;
+  ternary: number;
 }
 
 export interface StatementMeasure {

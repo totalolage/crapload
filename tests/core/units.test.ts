@@ -211,3 +211,38 @@ it("estimates calibration from pooled complexity measurements", () => {
   expect(calibratedComplexity(7, factor)).toBe(4);
   expect(estimateCalibrationFactor([])).toBe(1);
 });
+
+it("ranks a single ternary below an if with returns, and guard ifs below nested ternaries", () => {
+  const calibrated = resolveConfig({ weights: { flatOperation: 1.5, ordering: 0.1, conditionNegation: 2 } });
+  const raw = (text: string, settings = config) => analyzeFile(path, text, settings).results[0].rawComplexity;
+  const ifOne = `function foo(condition: boolean) {
+    if (condition) {
+      return "one value";
+    }
+    return "another value";
+  }`;
+  const ternaryOne = `const foo = (condition: boolean) => condition ? "one value" : "another value";`;
+  const ifTwo = `function foo(conditionA: boolean, conditionB: boolean) {
+    if (conditionA && !conditionB) {
+      return "A";
+    }
+    if (conditionB && !conditionA) {
+      return "B";
+    }
+    if (conditionA && conditionB) {
+      return "AB";
+    }
+    return "Neither";
+  }`;
+  const ternaryTwo = `const foo = (conditionA: boolean, conditionB: boolean) =>
+    conditionA ?
+      conditionB ? "AB"
+      : "A"
+    : conditionB ? "B"
+    : "Neither";`;
+  for (const settings of [config, calibrated]) {
+    expect(raw(ternaryOne, settings)).toBeLessThan(raw(ifOne, settings) / 2);
+    expect(raw(ifTwo, settings)).toBeLessThan(raw(ternaryTwo, settings));
+  }
+  expect(analyzeFile(path, ternaryTwo, config).results[0].statements[0].counts.ternary).toBe(2);
+});

@@ -28,6 +28,8 @@ describe("resolveConfig", () => {
         conditionNegatedCompound: 4,
         conditionNegationInOr: 2,
         conditionNegation: 1,
+        nestedTernary: 5,
+        branchScope: 1,
       },
       thresholds: { maxScore: 30, maxComplexity: 15 },
       baseline: { file: "crapload-baseline.json", tolerance: 0.5 },

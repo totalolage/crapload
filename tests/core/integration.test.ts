@@ -238,7 +238,7 @@ it("uses flow narrowing, instantiated types, and defaults inside untyped pattern
       let value; ({items: [{value}]} = xs); return value;
     }`);
     const report = await analyzeProject({ root, thresholds: { maxComplexity: 1.5 } });
-    expect(report.results.find(({ name }) => name === "narrowed")).toMatchObject({ score: 1.25375, upward: [] });
+    expect(report.results.find(({ name }) => name === "narrowed")).toMatchObject({ score: 1.32625, upward: [] });
     const scores = { fallback: 2, generic: 2.0725, genericNested: 2.0725, fromUnion: 2.0725 };
     for (const [name, score] of Object.entries(scores)) {
       expect(report.results.find((unit) => unit.name === name)).toMatchObject({

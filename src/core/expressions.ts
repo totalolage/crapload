@@ -71,7 +71,7 @@ export function isAssignmentOperator(kind: ts.SyntaxKind): boolean {
 }
 
 export function emptyConditionCounts(): ConditionCounts {
-  return { and: 0, or: 0, nullish: 0, not: 0, neq: 0 };
+  return { and: 0, or: 0, nullish: 0, not: 0, neq: 0, ternary: 0 };
 }
 
 export function jsxComponentName(
@@ -137,6 +137,8 @@ export function measureExpression(
     }
     if (ts.isConditionalExpression(node)) {
       countOperations(1, branchDepth);
+      // A ternary inside another ternary's branch makes the reader hold the outer condition with no block to mark it.
+      if (branchDepth > 0) countCondition("ternary", weights.nestedTernary, branchDepth);
       const condition = visit(node.condition, callDepth, branchDepth);
       const whenTrue = visit(node.whenTrue, callDepth, branchDepth + 1);
       const whenFalse = visit(node.whenFalse, callDepth, branchDepth + 1);

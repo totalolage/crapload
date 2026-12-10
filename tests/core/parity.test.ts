@@ -72,7 +72,8 @@ export class Thing {
 }`,
 };
 
-const config = resolveConfig({ presets: ["effect", "drizzle"] });
+// The v3 reference predates the nested-ternary and branch-scope weights.
+const config = resolveConfig({ presets: ["effect", "drizzle"], weights: { nestedTernary: 0, branchScope: 0 } });
 const referenceScores: Record<keyof typeof fixtures, [name: string, raw: number, score: number][]> = {
   "control.ts": [["helper", 0, 1], ["run", 28.459431618637296, 5.3873101445200735]],
   "callbacks.ts": [

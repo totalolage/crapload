@@ -153,7 +153,7 @@ describe("calibration analysis", () => {
     function breakdown(costs: number[]) {
       return costs.map((cost, index) => ({
         line: 11 + index, kind: "ExpressionStatement", text: "step" + index + "();",
-        counts: { and: 0, or: 0, nullish: 0, not: 0, neq: 0 },
+        counts: { and: 0, or: 0, nullish: 0, not: 0, neq: 0, ternary: 0 },
         penalty: 0, operations: cost, nested: 0, depth: 0, paths: 1, cost,
         parts: { operations: cost, conditions: 0, nesting: 0, paths: 0 },
       }));
@@ -200,7 +200,7 @@ describe("calibration file runner", () => {
           line: 12,
           kind: "IfStatement",
           text: "if (enabled) run();",
-          counts: { and: 0, or: 0, nullish: 0, not: 0, neq: 0 },
+          counts: { and: 0, or: 0, nullish: 0, not: 0, neq: 0, ternary: 0 },
           penalty: 0, operations: 1, nested: 1, depth: 0, paths: 1, cost: 4,
           parts: { operations: 1, nesting: 2, paths: 1, conditions: 0 },
         }],

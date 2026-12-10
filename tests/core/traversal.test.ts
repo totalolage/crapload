@@ -116,7 +116,24 @@ const referenceCases: [string, number][] = [
 
 describe("measureUnit", () => {
   it.each(referenceCases)("matches v3 for %s", (source, expected) => {
-    expect(measure(source).complexity).toBe(expected);
+    const v3 = resolveConfig({ presets: ["effect"], weights: { nestedTernary: 0, branchScope: 0 } });
+    expect(measure(source, { config: v3 }).complexity).toBe(expected);
+  });
+
+  it("charges each if branch scope by depth, and else-if once per branch", () => {
+    expect(measure("function f(a) { if (a) return; done(); }").complexity).toBe(3.5);
+    expect(measure("function f(a) { if (a) work(); else other(); done(); }").complexity).toBe(7);
+    expect(measure("function f(a, b) { if (a) work(); else if (b) other(); }").statements.map(({ parts }) => parts.nesting))
+      .toEqual([1, 1, 3, 2]);
+  });
+
+  it("penalizes ternaries nested in another ternary's branches", () => {
+    const flat = measure("const f = (a) => a ? 1 : 2;");
+    const nested = measure("const f = (a, b) => a ? (b ? 1 : 2) : 3;");
+    const chained = measure("const f = (a, b) => a ? 1 : b ? 2 : 3;");
+    expect(flat.statements[0].counts.ternary).toBe(0);
+    expect(nested.statements[0]).toMatchObject({ penalty: 5, nested: 6, counts: { ternary: 1 } });
+    expect(chained.complexity).toBe(nested.complexity);
   });
 
   it("scores only the designated primary callback at the wrapper's depth", () => {
